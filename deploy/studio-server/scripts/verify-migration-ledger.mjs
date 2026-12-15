@@ -74,6 +74,64 @@ const rootDestinations = new Map([
  */
 const currentDestinationSuccessors = new Map([
   [
+    'developer-docs/studio-server/audits/kubernetes-managed-mode.md',
+    {
+      path: 'developer-docs/studio-server/kubernetes.md',
+      reason: 'The Kubernetes guide owns managed storage, routing and deployment requirements.',
+    },
+  ],
+  [
+    'developer-docs/studio-server/audits/loc-reduction.md',
+    {
+      path: 'developer-docs/studio-server/repo-structure.md',
+      reason: 'The repository guide documents module ownership and boundaries after consolidation.',
+    },
+  ],
+  [
+    'developer-docs/studio-server/refactor-history.md',
+    {
+      path: 'developer-docs/studio-server/architecture.md',
+      reason: 'The architecture guide records current boundaries and the reasons for them.',
+    },
+  ],
+  [
+    'developer-docs/studio-server/wrapper-managed-code-runner-speed-plan.md',
+    {
+      path: 'developer-docs/studio-server/runtime-libraries.md',
+      reason: 'The runtime library guide documents Code node execution, snapshot ownership and verification.',
+    },
+  ],
+  [
+    '.github/workflows/studio-server-verify.yml',
+    {
+      path: '.github/workflows/studio-server-verification-jobs.yml',
+      reason: 'Build calls the reusable Studio Server verification jobs directly.',
+    },
+  ],
+  ...[
+    'scripts/kind-managed-release-cluster.yaml',
+    'scripts/kubernetes-managed-provider-gate.mjs',
+    'scripts/kubernetes-managed-release-gate.mjs',
+    'scripts/lib/kubernetes-managed-provider-gate-config.d.mts',
+    'scripts/lib/kubernetes-managed-provider-gate-config.mjs',
+    'scripts/lib/kubernetes-managed-release-gate-config.d.mts',
+    'scripts/lib/kubernetes-managed-release-gate-config.mjs',
+  ].map((file) => [
+    `deploy/studio-server/${file}`,
+    {
+      path: 'deploy/studio-server/deploy.mjs',
+      reason:
+        'Deploy Studio Server exercises the actual predecessor upgrade and published fixture in disposable staging.',
+    },
+  ]),
+  [
+    'packages/studio-server-api/src/tests/kubernetes-managed-release-gate.test.ts',
+    {
+      path: 'deploy/studio-server/deploy.test.mjs',
+      reason: 'Deployment sequencing and failure paths now belong to the native Helm deploy script.',
+    },
+  ],
+  [
     'deploy/studio-server/scripts/verify-compatibility.mjs',
     {
       path: 'packages/studio-server-api/src/tests/managed-storage-retirement.integration.ts',
@@ -84,6 +142,8 @@ const currentDestinationSuccessors = new Map([
   ...[
     ['routes/workflows/filesystem-execution-cache.ts', 'routes/workflows/managed/execution-cache.ts'],
     ['routes/workflows/filesystem-execution-source.ts', 'routes/workflows/managed/execution-service.ts'],
+    ['routes/workflows/web-app-publication.ts', 'routes/workflows/managed/publication.ts'],
+    ['routes/workflows/workflow-mutations.ts', 'routes/workflows/managed/project-creation.ts'],
     ['runtime-libraries/filesystem-backend.ts', 'runtime-libraries/managed/backend.ts'],
     ['runtime-libraries/job-runner.ts', 'runtime-libraries/managed/job-worker.ts'],
     ['scripts/benchmark-graph-fixture.ts', 'scripts/hosted-isolation/qualification-server.ts'],

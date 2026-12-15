@@ -3,22 +3,15 @@ apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: {{ include "rivet.backendName" . }}
-  {{- if .Values.ha.enabled }}
-  {{- with index .Values.ha.rolloutResourceVersions (include "rivet.backendName" .) }}
-  resourceVersion: {{ . | quote }}
-  {{- end }}
-  {{- end }}
   labels:
     {{- include "rivet.labels" . | nindent 4 }}
     app.kubernetes.io/component: {{ ternary "maintenance" "backend" (default false .haMaintenance) }}
 spec:
   serviceName: {{ ternary (printf "%s-maintenance" (include "rivet.fullname" .)) (include "rivet.backendHeadlessServiceName" .) (default false .haMaintenance) }}
   replicas: {{ .Values.replicaCount.backend }}
-  # HA peers bootstrap together. Only the release owner may replace OnDelete pods
-  # after incarnation-bound retirement; ordinary Helm updates cannot kill work.
   podManagementPolicy: {{ ternary "Parallel" "OrderedReady" .Values.ha.enabled }}
   updateStrategy:
-    type: {{ ternary "OnDelete" "RollingUpdate" .Values.ha.enabled }}
+    type: RollingUpdate
   selector:
     matchLabels:
       {{- include "rivet.componentLabels" (dict "root" . "component" "backend") | nindent 6 }}
@@ -34,7 +27,7 @@ spec:
         {{- include "rivet.vaultAnnotations" . | nindent 8 }}
     spec:
       {{- include "rivet.pod.imagePullSecrets" . | nindent 6 }}
-      terminationGracePeriodSeconds: {{ .Values.lifecycle.terminationGracePeriodSeconds }}
+      terminationGracePeriodSeconds: {{ (include "rivet.backendLifecycle" . | fromJson).terminationGracePeriodSeconds }}
       {{- include "rivet.pod.placement" (dict "root" . "component" "backend") | nindent 6 }}
       {{- include "rivet.pod.workloadSecurityContext" . | nindent 6 }}
       {{- if .Values.compatibility.legacyStartupSettingsFiles }}
@@ -207,8 +200,6 @@ spec:
               value: {{ printf "http://127.0.0.1:%v/internal/executor-runtime-config" .Values.service.api.targetPort | quote }}
           volumeMounts:
 {{ include "rivet.pod.backendVolumeMounts" . | nindent 12 }}
-            - name: project-bundles
-              mountPath: /data/project-bundles
           resources:
 {{ toYaml (ternary .Values.resources.backendOverlap .Values.resources.backend (eq .Values.ha.controlPlane.mode "singleton-overlap")) | nindent 12 }}
         {{- end }}
@@ -224,14 +215,15 @@ spec:
         {{- end }}
         {{- end }}
       volumes:
-        {{- if and (or (not .Values.ha.enabled) (default false .haMaintenance) (has .Values.ha.controlPlane.mode (list "singleton" "singleton-overlap"))) .Values.legacyRestore.enabled (eq .Values.workflowStorage.backend "managed") (not .Values.compatibility.legacyStartupSettingsFiles) }}
-        - name: legacy-restore
+        {{- if include "rivet.mountMaintenance" . }}
+        - name: maintenance
           persistentVolumeClaim:
-            claimName: {{ include "rivet.fullname" . }}-legacy-restore
-        {{- end }}
+            claimName: {{ include "rivet.maintenanceClaimName" . }}
+        {{- else }}
         - name: project-bundles
           emptyDir:
             sizeLimit: {{ .Values.writableVolumeLimits.projectBundles }}
+        {{- end }}
         - name: workspace
           emptyDir:
             sizeLimit: {{ .Values.writableVolumeLimits.workspace }}

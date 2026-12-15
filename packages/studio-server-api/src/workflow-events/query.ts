@@ -4,6 +4,7 @@ import { validateWorkflowEventString } from '@valerypopoff/rivet2-core';
 import {
   outcomeFilter,
   needsOutcomeView,
+  isWorkflowEventRange,
   WORKFLOW_EVENT_METADATA_FIELDS,
   type WorkflowEventField,
   type WorkflowEventQuery,
@@ -88,7 +89,7 @@ export const eventMetadataColumns: Readonly<Record<string, string | undefined>> 
   operationId: 'operation_id',
 };
 
-/** Validate the portable definition independently of today's retention window. */
+/** Validate an executable or saved definition; dates filter rows, not retention policy. */
 export function parseEventQueryDefinition(input: unknown): WorkflowEventQuery {
   // Bound tree traversal before recursive schema validation.
   let count = 0,
@@ -125,28 +126,15 @@ export function parseEventQueryDefinition(input: unknown): WorkflowEventQuery {
       throw new EventQueryError('Select a valid run result.');
   };
   if (q.filter) checkRunFields(q.filter);
-  const start = Date.parse(q.from),
-    end = Date.parse(q.to);
-  if (start >= end) throw new EventQueryError('Choose a valid date range.');
+  checkEventRange(q);
   if (q.mode === 'summary' && q.metric === 'distinct' && !q.distinctField)
     throw new EventQueryError('Select a distinct field.');
   if (q.mode === 'summary' && q.cursor) throw new EventQueryError('Summary queries do not use event cursors.');
   return q;
 }
 
-export function parseEventQuery(input: unknown, retentionDays: number, now = Date.now()): WorkflowEventQuery {
-  const q = parseEventQueryDefinition(input);
-  checkEventRetention(q, retentionDays, now);
-  return q;
-}
-
-export function checkEventRetention(
-  q: Pick<WorkflowEventQuery, 'from' | 'to'>,
-  retentionDays: number,
-  now = Date.now(),
-) {
-  if (Date.parse(q.from) < now - retentionDays * 86400000 || Date.parse(q.to) > now + 86400000)
-    throw new EventQueryError('Choose a valid range within event retention.');
+export function checkEventRange(q: Pick<WorkflowEventQuery, 'from' | 'to'>): void {
+  if (!isWorkflowEventRange(q.from, q.to)) throw new EventQueryError('Choose a valid date range.');
 }
 
 export function sqlEventField(f: WorkflowEventField, param: (value: unknown) => string, alias = ''): string {
@@ -223,7 +211,7 @@ export function compileEventQuery(q: WorkflowEventQuery, outcomeSnapshot?: { sna
   const outcomeJoin = (source: string) => {
     if (!outcomeSnapshot) throw new EventQueryError('Missing outcome view. Run the query again.');
     return `(SELECT events.*, outcome.result AS __run_result, outcome.duration_ms AS __run_duration
-      FROM ${source} events LEFT JOIN public.workflow_event_run_results outcome
+      FROM ${source} events LEFT JOIN workflow_event_run_results outcome
       ON outcome.source=events.source AND outcome.root_project_id=events.root_project_id
       AND outcome.root_run_id=events.metadata->>'rootRunId'
       AND (outcome.transaction_epoch <> ${param(outcomeSnapshot.epoch)}::timestamptz
@@ -250,7 +238,7 @@ export function compileEventQuery(q: WorkflowEventQuery, outcomeSnapshot?: { sna
       filters.push(`(recorded_at,event_id) < (${param(cursor.time)}::timestamptz,${param(cursor.id)}::uuid)`);
     }
     const limit = param((q.limit ?? 50) + 1);
-    const selected = `SELECT * FROM public.workflow_events WHERE ${filters.join(' AND ')} ORDER BY recorded_at DESC,event_id DESC LIMIT ${limit}`;
+    const selected = `SELECT * FROM workflow_events WHERE ${filters.join(' AND ')} ORDER BY recorded_at DESC,event_id DESC LIMIT ${limit}`;
     const metadata = withOutcomes
       ? `metadata || jsonb_build_object('runResult',__run_result,'runDurationMs',__run_duration)`
       : 'metadata';
@@ -263,7 +251,7 @@ export function compileEventQuery(q: WorkflowEventQuery, outcomeSnapshot?: { sna
         text: `WITH selected AS MATERIALIZED (${selected}) SELECT ${projection} FROM ${source} ORDER BY recorded_at DESC,event_id DESC`,
       };
     }
-    const source = withOutcomes ? outcomeJoin('public.workflow_events') : 'public.workflow_events';
+    const source = withOutcomes ? outcomeJoin('workflow_events') : 'workflow_events';
     return {
       values,
       fingerprint,
@@ -285,7 +273,7 @@ export function compileEventQuery(q: WorkflowEventQuery, outcomeSnapshot?: { sna
   const d = distinct
     ? `CASE WHEN jsonb_typeof(${distinct}) IN ('string','number','boolean') THEN ${distinct} ELSE NULL END`
     : 'NULL::jsonb';
-  const source = withOutcomes ? outcomeJoin('public.workflow_events') : 'public.workflow_events';
+  const source = withOutcomes ? outcomeJoin('workflow_events') : 'workflow_events';
   const base = `SELECT ${groups.length ? `${groups.join(',')},` : ''}(${invalidGroup}) AS invalid_group,${d} AS d FROM ${source} WHERE ${filters.join(' AND ')}`;
   // Hashable scalar populations avoid sorting every source row for COUNT(DISTINCT).
   // Multiplicity preserves exact excluded-row counts after deduplication.

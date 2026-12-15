@@ -13,6 +13,8 @@ type RenderedResource = {
   kind: string;
   metadata?: { name: string; resourceVersion?: string };
   spec?: {
+    resources?: { requests: { storage: string } };
+    updateStrategy?: { type: string };
     template?: {
       spec: {
         containers: {
@@ -22,7 +24,11 @@ type RenderedResource = {
           env?: { name: string; value?: string; valueFrom?: { secretKeyRef?: { name: string; key: string } } }[];
           volumeMounts?: { name: string; mountPath: string }[];
         }[];
-        volumes: { name: string; emptyDir?: { medium?: string; sizeLimit?: string } }[];
+        volumes: {
+          name: string;
+          emptyDir?: { medium?: string; sizeLimit?: string };
+          persistentVolumeClaim?: { claimName: string };
+        }[];
       };
     };
   };
@@ -569,11 +575,8 @@ test('Kubernetes restores chart-owned storage values after Vault dotenv loading'
     'RIVET_DEPLOYMENT_STORAGE_FORCE_PATH_STYLE',
     'RIVET_APP_SETTINGS_BACKEND',
     'RIVET_APP_DATA_ROOT',
-    'RIVET_LEGACY_RESTORE_ENABLED',
-    'RIVET_LEGACY_RESTORE_INSTALLATION',
-    'RIVET_LEGACY_RESTORE_ROOT',
-    'RIVET_LEGACY_RESTORE_EXECUTION_READY_URL',
-    'RIVET_LEGACY_RESTORE_EVALUATION_READY_URL',
+    'RIVET_INSTALLATION_ID',
+    'RIVET_MAINTENANCE_ROOT',
   ]) {
     assert.match(loadEnv, new RegExp(`export ${name}=`));
   }
@@ -722,7 +725,7 @@ test('hosted Evaluations share the editor backend without a dedicated workload, 
     'metrics.enabled=true',
     'metrics.serviceMonitor.enabled=true',
     'replicaCount.evaluation=0',
-    'postgres.maxConnections=80',
+    'postgres.maxConnections=71',
   ]);
   const workloads = deploymentYaml.parseAllDocuments(renderedChart).map((document) => document.toJS());
   const backend = workloads
@@ -735,7 +738,6 @@ test('hosted Evaluations share the editor backend without a dedicated workload, 
   assert.equal(env.get('RIVET_HOSTED_EVALUATIONS_MAX_JOBS_PER_RUN'), '2000');
   assert.equal(env.get('RIVET_HOSTED_EVALUATIONS_MAX_OUTSTANDING_JOBS'), '10000');
   assert.doesNotMatch(renderedChart, /app\.kubernetes\.io\/component: evaluation|name: rivet-rivet-evaluation/);
-  assert.equal(env.has('RIVET_LEGACY_RESTORE_EVALUATION_READY_URL'), false);
   assert.doesNotMatch(
     renderedChart,
     /name: RIVET_EVALUATION_UPSTREAM_HOST/,
@@ -763,8 +765,8 @@ test('hosted Evaluations share the editor backend without a dedicated workload, 
     /env\.RIVET_HOSTED_EVALUATIONS_ENABLED is chart-owned; configure hostedEvaluations instead/,
   );
   await assertHelmTemplateFails(
-    ['hostedEvaluations.enabled=true', 'postgres.maxConnections=79'],
-    /requires 80 connections/,
+    ['hostedEvaluations.enabled=true', 'postgres.maxConnections=70'],
+    /requires 71 connections/,
   );
 });
 
@@ -1260,11 +1262,14 @@ test('chart validation keeps the default singleton and explicitly guarded HA bou
     'postgres.maxConnections=250',
   ]);
   assert.match(ha, /name: rivet-rivet-ha-backend/);
-  assert.match(ha, /name: rivet-rivet-maintenance-backend/);
-  assert.match(ha, /type: OnDelete/);
+  assert.doesNotMatch(ha, /type: OnDelete/);
   assert.match(ha, /kind: PodDisruptionBudget[\s\S]*?minAvailable: 2/);
   const documents = deploymentYaml.parseAllDocuments(ha).map((d) => d.toJS());
   const owners = documents.filter((d) => d.kind === 'StatefulSet');
+  for (const owner of owners) {
+    assert.equal(owner.spec?.updateStrategy?.type, 'RollingUpdate');
+    assert.equal(owner.metadata?.resourceVersion, undefined);
+  }
   assert.equal(owners.length, 3);
   const executionOwner = owners.find((d) =>
     d.spec?.template?.spec.containers[0]?.ports?.some((p) => p.name === 'exec-health'),
@@ -1279,23 +1284,25 @@ test('chart validation keeps the default singleton and explicitly guarded HA bou
     d.spec?.template?.spec.containers[0]?.env?.some((e) => e.name === 'RIVET_HA_MAINTENANCE' && e.value === '0'),
   )!;
   assert.ok(backend);
-  assert.ok(!backend.spec!.template!.spec.volumes.some((v) => v.name === 'legacy-restore'));
-  assert.equal(owners.filter((d) => d.spec!.template!.spec.volumes.some((v) => v.name === 'legacy-restore')).length, 1);
-  const guarded = await renderLocalKubernetesChartWithOverrides([
-    'ha.enabled=true',
-    'replicaCount.backend=2',
-    'postgres.maxConnections=250',
-    ...owners.map((owner, index) => `ha.rolloutResourceVersions.${owner.metadata!.name}=${index + 100}`),
-  ]);
-  const guardedOwners = deploymentYaml
-    .parseAllDocuments(guarded)
-    .map((d) => d.toJS())
-    .filter((d) => d.kind === 'StatefulSet');
-  for (const [index, owner] of owners.entries())
-    assert.equal(
-      guardedOwners.find((d) => d.metadata?.name === owner.metadata!.name)?.metadata?.resourceVersion,
-      String(index + 100),
-    );
+  assert.ok(!backend.spec!.template!.spec.volumes.some((v) => v.name === 'maintenance'));
+  const maintenance = owners.find((d) => d.metadata?.name === 'rivet-rivet-maintenance-backend');
+  const pod = maintenance?.spec?.template?.spec;
+  assert.ok(pod);
+  const claim = documents.find((d) => d.kind === 'PersistentVolumeClaim');
+  assert.equal(claim?.metadata?.name, 'rivet-rivet-maintenance');
+  assert.equal(claim?.spec?.resources?.requests.storage, '3Gi');
+  assert.deepEqual(
+    pod.volumes.filter((v) => v.name === 'maintenance' || v.name === 'project-bundles'),
+    [{ name: 'maintenance', persistentVolumeClaim: { claimName: claim?.metadata?.name } }],
+  );
+  const api = pod.containers[0]!;
+  assert.ok(api.volumeMounts?.some((m) => m.name === 'maintenance' && m.mountPath === '/data/rivet-maintenance'));
+  assert.equal(
+    api.env?.find((e) => e.name === 'RIVET_PROJECT_BUNDLE_SCRATCH_ROOT')?.value,
+    '/data/rivet-maintenance/bundles',
+  );
+  assert.doesNotMatch(ha, /legacy-restore/);
+  await assertHelmTemplateFails(['ha.rolloutResourceVersions.obsolete=100'], /Remove retired rollout guards/);
 });
 
 test('chart budgets PostgreSQL connections against the maximum execution replica count', async () => {
@@ -1311,7 +1318,7 @@ test('chart budgets PostgreSQL connections against the maximum execution replica
 
   await assertHelmTemplateFails(
     ['postgres.maxConnections=100', 'autoscaling.execution.enabled=true', 'autoscaling.execution.maxReplicas=10'],
-    /requires 200 connections \(30 reserved \+ 11 API pods \* \(10 pooled \+ 3 LISTEN\) \+ 25 restore \+ 2 scheduler\), but postgres\.maxConnections is 100/,
+    /requires 175 connections \(30 reserved \+ 11 API pods \* \(10 pooled \+ 3 LISTEN\) \+ 2 scheduler\), but postgres\.maxConnections is 100/,
   );
   await assertHelmTemplateFails(
     ['env.RIVET_DEPLOYMENT_DATABASE_POOL_MAX=99'],
@@ -1319,15 +1326,15 @@ test('chart budgets PostgreSQL connections against the maximum execution replica
   );
   await assertHelmTemplateFails(
     [
-      'postgres.maxConnections=200',
+      'postgres.maxConnections=175',
       'autoscaling.execution.enabled=true',
       'autoscaling.execution.maxReplicas=10',
       'referenceRecovery.enabled=true',
     ],
-    /requires 201 connections.*\+ 1 reference inspection/,
+    /requires 176 connections.*\+ 1 reference inspection/,
   );
   await renderLocalKubernetesChartWithOverrides([
-    'postgres.maxConnections=201',
+    'postgres.maxConnections=176',
     'autoscaling.execution.enabled=true',
     'autoscaling.execution.maxReplicas=10',
     'referenceRecovery.enabled=true',
@@ -1343,8 +1350,7 @@ test('chart budgets PostgreSQL connections against the maximum execution replica
   );
 });
 
-test('legacy restore owns a separate durable claim and rejects deployment-bound environment overrides', async () => {
-  const enabled = await renderLocalKubernetesChart();
+test('chart binds API roles to one installation and reserves maintenance settings', async () => {
   const withEvaluations = await renderLocalKubernetesChartWithOverrides([
     'hostedEvaluations.enabled=true',
     'replicaCount.evaluation=1',
@@ -1357,40 +1363,17 @@ test('legacy restore owns a separate durable claim and rejects deployment-bound 
       if (!profile) continue;
       roles.add(profile);
       assert.equal(env.size, container.env?.length, `${profile} must not have duplicate environment names`);
-      assert.equal(env.get('RIVET_LEGACY_RESTORE_ENABLED'), '1', `${profile} must participate in restore`);
-      assert.equal(env.get('RIVET_LEGACY_RESTORE_INSTALLATION'), 'default/rivet');
+      assert.equal(env.get('RIVET_INSTALLATION_ID'), 'default/rivet');
       assert.equal(env.get('RIVET_DEPLOYMENT_STORAGE_BUCKET'), 'test-bucket');
-      assert.equal(env.has('RIVET_LEGACY_RESTORE_EXECUTION_READY_URL'), profile === 'control');
-      assert.equal(env.has('RIVET_LEGACY_RESTORE_EVALUATION_READY_URL'), false);
     }
   }
   assert.deepEqual([...roles].sort(), ['control', 'execution']);
-  assert.match(enabled, /kind: PersistentVolumeClaim[\s\S]*?name: rivet-rivet-legacy-restore/);
-  assert.match(enabled, /mountPath: \/data\/rivet-restore/);
-  const stateful = readRepoFile('deploy/studio-server/helm/templates/backend-statefulset.yaml');
   assert.doesNotMatch(
-    stateful,
-    /volumeClaimTemplates:[\s\S]*?legacy-restore/,
-    'an upgrade must not change immutable StatefulSet claim templates',
+    withEvaluations,
+    /name: RIVET_LEGACY_RESTORE_|\/data\/rivet-maintenance|kind: PersistentVolumeClaim/,
   );
-  const disabled = await renderLocalKubernetesChartWithOverrides(['legacyRestore.enabled=false']);
-  assert.doesNotMatch(disabled, /mountPath: \/data\/rivet-restore/);
-  const withoutExecution = await renderLocalKubernetesChartWithOverrides([
-    'replicaCount.execution=0',
-    'autoscaling.execution.enabled=false',
-  ]);
-  assert.doesNotMatch(withoutExecution, /name: RIVET_LEGACY_RESTORE_EXECUTION_READY_URL/);
-  const autoscaledExecution = await renderLocalKubernetesChartWithOverrides([
-    'replicaCount.execution=0',
-    'autoscaling.execution.enabled=true',
-    'autoscaling.execution.maxReplicas=2',
-  ]);
-  assert.match(autoscaledExecution, /name: RIVET_LEGACY_RESTORE_EXECUTION_READY_URL/);
-  await assertHelmTemplateFails(
-    ['env.RIVET_LEGACY_RESTORE_ROOT=/unrelated'],
-    /is chart-owned; configure legacyRestore instead/,
-  );
-  await assertHelmTemplateFails(['legacyRestore.size=0Gi'], /must be a positive Kubernetes storage quantity/);
+  await assertHelmTemplateFails(['env.RIVET_INSTALLATION_ID=other'], /is chart-owned/);
+  await assertHelmTemplateFails(['maintenanceStorage.size=0Gi'], /must be a positive Kubernetes storage quantity/);
 });
 
 test('chart renders profile-aware probes, graceful lifecycle, and replicated-tier availability policies', async () => {
@@ -1532,21 +1515,7 @@ test('production rendering requires a fully identified digest-pinned release', a
     '--set',
     `images.executor.digest=sha256:${'d'.repeat(64)}`,
     '--set',
-    `release.production.manifestDigest=sha256:${'f'.repeat(64)}`,
-    '--set',
     `release.production.sourceSha=${'e'.repeat(40)}`,
-    '--set',
-    'release.production.verification.workflow=Build-Images',
-    '--set',
-    'release.production.verification.runId=12345',
-    '--set',
-    'release.production.verification.runAttempt=1',
-    '--set',
-    'release.production.chart.name=rivet',
-    '--set',
-    'release.production.chart.version=0.1.0',
-    '--set',
-    `release.production.chart.contentDigest=sha256:${'f'.repeat(64)}`,
     '--set',
     `release.production.database.managedWorkflowSchemaVersion=${CURRENT_MANAGED_WORKFLOW_SCHEMA_VERSION}`,
   ];
@@ -1559,13 +1528,13 @@ test('production rendering requires a fully identified digest-pinned release', a
 
   assert.throws(
     () => execFileSync(helmBin, baseArgs, { cwd: repoRoot, encoding: 'utf8', stdio: 'pipe' }),
-    /release\.production\.manifestDigest must be the canonical sha256 digest/,
+    /release\.production\.sourceSha must be the 40-character lowercase Git commit/,
   );
 
   const rendered = renderProduction();
   assert.match(rendered, /kind: ConfigMap[\s\S]*?name: rivet-prod-rivet-release-identity/);
-  assert.match(rendered, new RegExp(`release-manifest-digest: "sha256:${'f'.repeat(64)}"`));
-  assert.match(rendered, new RegExp(`chart-content-digest: "sha256:${'f'.repeat(64)}"`));
+  assert.match(rendered, new RegExp(`source-sha: "${'e'.repeat(40)}"`));
+  assert.doesNotMatch(rendered, /release-manifest-digest:|chart-content-digest:|verification-run-id:/);
   assert.match(rendered, new RegExp(`image: ghcr.io/example/api@sha256:${'c'.repeat(64)}`));
   assert.doesNotMatch(rendered, /name: rivet-prod-rivet-proxy\b|app\.kubernetes\.io\/component: proxy/);
   assert.doesNotMatch(rendered, /^kind: Ingress$/m);
@@ -1702,7 +1671,7 @@ test('local Kubernetes overlay keeps the backend singleton while scaling endpoin
   assert.doesNotMatch(localOverlay, /RIVET_WEB_APPS_AUTH_MODE|OAUTH_CLIENT_SECRET|OAUTH_AUTHORIZE_URL/);
 });
 
-test('the checked-in local environment provisions managed services with authenticated restore access', async () => {
+test('the checked-in local environment provisions managed services with key authentication', async () => {
   const configModule = await import(
     new URL('../../../../deploy/studio-server/scripts/lib/kubernetes-launcher-config.mjs', import.meta.url).href
   );

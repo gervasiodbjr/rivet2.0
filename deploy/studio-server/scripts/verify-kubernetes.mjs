@@ -2,12 +2,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { parseArgs } from 'node:util';
-import { kubernetesContractTests } from '../../../scripts/ci/rollout-test-suites.mjs';
 import { resolveHelmBinOrThrow } from './lib/k8s-tools.mjs';
 import { readManagedWorkflowSchemaReleaseContract } from './lib/studio-server-release-manifest.mjs';
 import { singleMachineConfig, singleMachineValues } from './lib/single-machine-kubernetes.mjs';
-import { maintenanceValidationValues } from './lib/managed-release-cutover.mjs';
 
 const rootDir = process.cwd();
 const launcherName = 'verify-kubernetes';
@@ -97,21 +94,7 @@ async function verifyProdRender(helmBin, managedWorkflowSchemaVersion, singleMac
     '--set',
     `images.executor.digest=sha256:${'d'.repeat(64)}`,
     '--set',
-    `release.production.manifestDigest=sha256:${'f'.repeat(64)}`,
-    '--set',
     `release.production.sourceSha=${'e'.repeat(40)}`,
-    '--set',
-    'release.production.verification.workflow=Build-Images',
-    '--set',
-    'release.production.verification.runId=12345',
-    '--set',
-    'release.production.verification.runAttempt=1',
-    '--set',
-    'release.production.chart.name=rivet',
-    '--set',
-    'release.production.chart.version=0.1.0',
-    '--set',
-    `release.production.chart.contentDigest=sha256:${'f'.repeat(64)}`,
     '--set',
     `release.production.database.managedWorkflowSchemaVersion=${managedWorkflowSchemaVersion}`,
   ];
@@ -151,8 +134,6 @@ async function verifyProdRender(helmBin, managedWorkflowSchemaVersion, singleMac
       'ha.enabled=true',
       '--set',
       'replicaCount.backend=2',
-      '--set',
-      'autoscaling.execution.enabled=false',
     ]);
     console.log(`[${launcherName}] Linting the opt-in regional GKE HA availability profile...`);
     await spawnProgram(helmBin, [
@@ -172,9 +153,16 @@ async function verifyProdRender(helmBin, managedWorkflowSchemaVersion, singleMac
       fs.writeFileSync(
         validationPath,
         JSON.stringify({
-          ...maintenanceValidationValues,
+          workflowSchema: { maintenanceValidation: true },
+          availability: { gkeGateway: false },
           ha: { enabled: false },
-          replicaCount: { ...maintenanceValidationValues.replicaCount, backend: 1 },
+          replicaCount: { proxy: 0, web: 0, evaluation: 0, backend: 1 },
+          autoscaling: {
+            proxy: { enabled: false },
+            web: { enabled: false },
+            backend: { enabled: false },
+            execution: { enabled: false },
+          },
         }),
       );
       await spawnProgram(helmBin, [
@@ -197,9 +185,6 @@ async function verifyProdRender(helmBin, managedWorkflowSchemaVersion, singleMac
 }
 
 async function main() {
-  const { values } = parseArgs({
-    options: { 'ci-deployment-lane': { type: 'boolean' }, 'exclude-deployment-command': { type: 'boolean' } },
-  });
   const helmBin = resolveHelmBinOrThrow(rootDir, { env: process.env, launcherName });
   const nodeBin = process.execPath;
   const { tempDir, envPath } = writeLocalVerificationEnv();
@@ -209,14 +194,12 @@ async function main() {
     await spawnProgram(nodeBin, ['deploy/studio-server/scripts/verify-housekeeping-linux.mjs']);
     await spawnProgram(nodeBin, [
       '--test',
-      // Real CLI fixtures have bounded leases and metrics freshness. Spawning a
-      // file per host CPU can starve their local API processes on large Windows
-      // workstations; each deployment-journey file already bounds its overlap.
-      '--test-concurrency=4',
-      ...kubernetesContractTests({
-        ciDeploymentLane: values['ci-deployment-lane'],
-        excludeDeploymentCommand: values['exclude-deployment-command'],
-      }),
+      'deploy/studio-server/scripts/ensure-k8s-tools.test.mjs',
+      'deploy/studio-server/scripts/ha-chart.test.mjs',
+      'deploy/studio-server/scripts/single-machine-kubernetes.test.mjs',
+      'deploy/studio-server/scripts/server-launch-mode.test.mjs',
+      'deploy/studio-server/scripts/container-server.test.mjs',
+      'deploy/studio-server/scripts/container-launcher-owner.test.mjs',
     ]);
     await verifyLocalRender(nodeBin, envPath);
     await verifyLocalRender(nodeBin, path.join(rootDir, 'deploy', 'studio-server', '.env.kubernetes-local.example'));

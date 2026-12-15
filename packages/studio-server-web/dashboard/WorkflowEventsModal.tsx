@@ -1,34 +1,34 @@
-import { useEffect, useState } from 'react';
+import { SavedEventQueries } from './SavedEventQueries';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { EntityAnalyticsPanel } from './EntityAnalyticsPanel';
+import { clearAnalysisSample, newAnalysisDraft, type AnalysisDraft } from './entityAnalytics';
 import { workflowEventsRequest } from './workflowEventsApi';
 import { CombineEventsPanel } from './CombineEventsPanel';
 import { newCombineDraft } from './workflowEventsCombineDraft';
 import ModalDialog, { ModalBody } from '@atlaskit/modal-dialog';
 import Button, { LoadingButton } from '@atlaskit/button';
-import Select, { components } from '@atlaskit/select';
 import ChevronDownIcon from 'majesticons/line/chevron-down-line.svg?react';
 import ChevronRightIcon from 'majesticons/line/chevron-right-line.svg?react';
 import { EventConditions } from './EventConditions';
 import 'react-querybuilder/dist/query-builder.css';
-import type { WorkflowEventRow } from '../../studio-server-shared/workflow-events-types';
+import type {
+  WorkflowEventCapabilities,
+  WorkflowEventColumn,
+  WorkflowEventRow,
+} from '../../studio-server-shared/workflow-events-types';
 import { WORKFLOW_EVENT_RUN_RESULT_LABELS } from '../../studio-server-shared/workflow-events-types';
 import { formatRunActivityDuration } from '../../studio-server-shared/run-duration';
-import { decodeEventColumn, localTime } from './workflowEventsQuery';
-import {
-  basicWorkflowEventColumns,
-  workflowEventColumnLabel,
-  workflowEventColumnValue,
-  workflowEventGroupLabel,
-} from './workflowEventColumns';
+import { localTime } from './workflowEventsQuery';
+import { workflowEventColumns, workflowEventColumnValue, workflowEventGroupLabel } from './workflowEventColumns';
 import { useWorkflowEventsController } from './useWorkflowEventsController';
 import { useSavedWorkflowEventQueries } from './useSavedWorkflowEventQueries';
 import { SegmentedControl, SegmentedControlButton } from './SegmentedControl';
 import { WorkflowEventSelect, WorkflowEventSelectMenuContext } from './WorkflowEventSelect';
+import { WorkflowEventColumnsSelect } from './WorkflowEventColumnsSelect';
+import { WorkflowEventsSection } from './WorkflowEventsSection';
 import './WorkflowEventsModal.css';
 
-type ColumnOption = { value: string; label: string };
-
-function eventCell(row: WorkflowEventRow, column: string) {
-  const field = decodeEventColumn(column);
+function eventCell(row: WorkflowEventRow, field: WorkflowEventColumn) {
   const value = workflowEventColumnValue(row, field);
   if (field === 'time') return <time>{String(value)}</time>;
   if (typeof field === 'string') return String(value);
@@ -43,7 +43,13 @@ function eventCell(row: WorkflowEventRow, column: string) {
   return value === undefined ? 'Missing' : JSON.stringify(value);
 }
 
-function EventRow({ row, columns }: { row: WorkflowEventRow; columns: ColumnOption[] }) {
+const EventRow = memo(function EventRow({
+  row,
+  columns,
+}: {
+  row: WorkflowEventRow;
+  columns: ReturnType<typeof workflowEventColumns>['columns'];
+}) {
   const [expanded, setExpanded] = useState(false);
   return (
     <>
@@ -60,7 +66,7 @@ function EventRow({ row, columns }: { row: WorkflowEventRow; columns: ColumnOpti
           </Button>
         </td>
         {columns.map((column) => (
-          <td key={column.value}>{eventCell(row, column.value)}</td>
+          <td key={column.value}>{eventCell(row, column.field)}</td>
         ))}
       </tr>
       {expanded && (
@@ -72,48 +78,49 @@ function EventRow({ row, columns }: { row: WorkflowEventRow; columns: ColumnOpti
       )}
     </>
   );
-}
+});
 
 export default function WorkflowEventsModal({ open, onClose }: { open: boolean; onClose(): void }) {
   const [combining, setCombining] = useState(false);
-  const [canCombine, setCanCombine] = useState(false);
+  const [analytics, setAnalytics] = useState(false);
+  const [analysis, setAnalysis] = useState<AnalysisDraft | null>(null);
+  const updateAnalysis = useCallback(
+    (update: (current: AnalysisDraft) => AnalysisDraft) => setAnalysis((current) => current && update(current)),
+    [],
+  );
+  const [capabilities, setCapabilities] = useState<Pick<WorkflowEventCapabilities, 'canCombine' | 'canAnalyze'> | null>(
+    null,
+  );
+  const content = useRef<HTMLDivElement>(null);
   const [combineDraft, setCombineDraft] = useState(newCombineDraft);
   useEffect(() => {
     if (!open) {
-      setCanCombine(false);
+      setCapabilities(null);
       return;
     }
     const owner = new AbortController();
     void workflowEventsRequest('capabilities', undefined, owner.signal)
       .then((info) => {
-        if (!owner.signal.aborted) setCanCombine(info.canBrowse && info.canCombine === true);
+        if (!owner.signal.aborted) setCapabilities(info.canBrowse ? info : {});
       })
       .catch(() => {
-        if (!owner.signal.aborted) setCanCombine(false);
+        if (!owner.signal.aborted) setCapabilities({});
       });
     return () => owner.abort();
   }, [open]);
-  const c = useWorkflowEventsController(open && !combining);
-  const saved = useSavedWorkflowEventQueries(open && !combining, c);
+  const canCombine = capabilities?.canCombine;
+  const browsing = open && !combining && !analytics;
+  const c = useWorkflowEventsController(browsing, () => updateAnalysis(clearAnalysisSample));
+  const saved = useSavedWorkflowEventQueries(browsing, c);
   const { draft, setDraft, fields, result, applied } = c;
-  const columnOptions: ColumnOption[] = [
-    ...basicWorkflowEventColumns,
-    ...fields.map((field) => ({ value: field.name, label: workflowEventColumnLabel(decodeEventColumn(field.name)) })),
-  ];
-  const columns = draft.columns.map((value) => {
-    const existing = columnOptions.find((option) => option.value === value);
-    if (existing) return existing;
-    const field = decodeEventColumn(value);
-    const option = {
-      value,
-      label: workflowEventColumnLabel(field),
-    };
-    columnOptions.push(option);
-    return option;
-  });
+  const { columnOptions, columns } = useMemo(
+    () => workflowEventColumns(fields, draft.columns),
+    [fields, draft.columns],
+  );
   const [manualPath, setManualPath] = useState('');
   const [manualType, setManualType] = useState('string');
   const [selectMenuOpen, setSelectMenuOpen] = useState(false);
+  const [draggingColumn, setDraggingColumn] = useState(false);
   const close = () => {
     setSelectMenuOpen(false);
     onClose();
@@ -121,6 +128,12 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
   const change = <K extends keyof typeof draft>(key: K, value: (typeof draft)[K]) =>
     setDraft((previous) => ({ ...previous, [key]: value }));
   const fieldOptions = fields.map((field) => ({ value: field.name, label: field.label }));
+  function switchMode(next: boolean) {
+    if (next === analytics) return;
+    if (next && !analysis) setAnalysis(newAnalysisDraft(draft, c.discovered, c.customFields));
+    setAnalytics(next);
+    if (content.current) content.current.scrollTop = 0;
+  }
   if (!open) return null;
   return (
     <ModalDialog
@@ -129,18 +142,25 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
       label="Workflow events"
       autoFocus
       shouldReturnFocus={false}
-      shouldCloseOnEscapePress={!selectMenuOpen}
+      shouldCloseOnEscapePress={!selectMenuOpen && !draggingColumn}
     >
       <ModalBody>
         <WorkflowEventSelectMenuContext.Provider value={setSelectMenuOpen}>
-          <div
-            className="workflow-events"
-            onKeyDown={(event) => {
-              if (event.key === 'Escape' && selectMenuOpen) event.stopPropagation();
-            }}
-          >
+          <div className="workflow-events">
             <div className="project-settings-modal-header-row">
               <h2 className="project-settings-modal-title">Workflow events</h2>
+              <SegmentedControl label="Workflow events mode">
+                <SegmentedControlButton
+                  aria-label="Events mode"
+                  selected={!analytics}
+                  onClick={() => switchMode(false)}
+                >
+                  Events
+                </SegmentedControlButton>
+                <SegmentedControlButton selected={analytics} onClick={() => switchMode(true)}>
+                  Entity analytics
+                </SegmentedControlButton>
+              </SegmentedControl>
               <button
                 type="button"
                 className="project-settings-close-button"
@@ -150,8 +170,18 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
                 ×
               </button>
             </div>
-            <div className="workflow-events-content">
-              {combining ? (
+            <div className="workflow-events-content" ref={content}>
+              {analytics && analysis ? (
+                capabilities?.canAnalyze ? (
+                  <EntityAnalyticsPanel draft={analysis} setDraft={updateAnalysis} onAccessDenied={c.onAccessDenied} />
+                ) : (
+                  <p role="status">
+                    {capabilities === null
+                      ? 'Checking analytics availability…'
+                      : 'Entity analytics is unavailable on this server.'}
+                  </p>
+                )
+              ) : combining ? (
                 <>
                   <SegmentedControl label="Event result view">
                     {(['events', 'summary'] as const).map((v) => (
@@ -171,52 +201,20 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
                     </SegmentedControlButton>
                   </SegmentedControl>
                   {canCombine ? (
-                    <CombineEventsPanel draft={combineDraft} setDraft={setCombineDraft} recent={c.result?.rows ?? []} />
+                    <CombineEventsPanel
+                      draft={combineDraft}
+                      setDraft={setCombineDraft}
+                      recent={c.result?.rows ?? []}
+                      onAccessDenied={c.onAccessDenied}
+                    />
                   ) : (
                     <p role="status">Combine events is unavailable on this server.</p>
                   )}
                 </>
               ) : (
                 <>
-                  <div className="workflow-events-saved">
-                    <div className="workflow-events-controls">
-                      <label>
-                        Saved queries
-                        <WorkflowEventSelect
-                          label="Saved queries"
-                          value={saved.selectedId}
-                          onChange={saved.select}
-                          disabled={saved.disabled}
-                          options={[
-                            { value: '', label: 'Unsaved query' },
-                            ...saved.queries.map((query) => ({ value: query.id, label: query.name })),
-                          ]}
-                          searchable
-                        />
-                      </label>
-                      <label>
-                        Query name
-                        <input
-                          value={saved.name}
-                          maxLength={100}
-                          onChange={(e) => saved.setName(e.target.value)}
-                          disabled={saved.disabled}
-                        />
-                      </label>
-                      <Button onClick={saved.save} isDisabled={saved.disabled}>
-                        {saved.selectedId ? 'Update query' : 'Save query'}
-                      </Button>
-                      {saved.selectedId && (
-                        <Button onClick={saved.remove} isDisabled={saved.disabled}>
-                          Delete saved query
-                        </Button>
-                      )}
-                    </div>
-                    {saved.error && <p role="alert">{saved.error}</p>}
-                    {saved.saved && <p role="status">Saved queries updated.</p>}
-                  </div>
-                  <section className="workflow-events-panel" aria-label="Filters">
-                    <h3>Filters</h3>
+                  <SavedEventQueries saved={saved} />
+                  <WorkflowEventsSection title="Filters">
                     <div className="workflow-events-controls workflow-events-filters">
                       <label>
                         Source
@@ -273,9 +271,8 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
                         />
                       </label>
                     </div>
-                  </section>
-                  <section className="workflow-events-panel" aria-label="Custom fields">
-                    <h3>Custom fields</h3>
+                  </WorkflowEventsSection>
+                  <WorkflowEventsSection title="Custom fields">
                     <div className="workflow-events-controls">
                       <input
                         className="workflow-events-custom-path"
@@ -315,11 +312,10 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
                         ))}
                       </ul>
                     )}
-                  </section>
-                  <section className="workflow-events-panel workflow-events-conditions" aria-label="Conditions">
-                    <h3>Conditions</h3>
+                  </WorkflowEventsSection>
+                  <WorkflowEventsSection title="Conditions" className="workflow-events-conditions">
                     <EventConditions fields={fields} query={draft.filters} onChange={(v) => change('filters', v)} />
-                  </section>
+                  </WorkflowEventsSection>
                   <div className="workflow-events-controls">
                     <SegmentedControl label="Event result view">
                       {(['events', 'summary'] as const).map((value) => (
@@ -382,29 +378,12 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
                         ))}
                       </>
                     ) : (
-                      <div className="workflow-events-columns">
-                        <label htmlFor="workflow-event-columns">Columns</label>
-                        <Select<ColumnOption, true>
-                          inputId="workflow-event-columns"
-                          classNamePrefix="workflow-event-select"
-                          components={{ Input: components.Input }}
-                          isMulti
-                          isSearchable
-                          isClearable
-                          closeMenuOnSelect={false}
-                          hideSelectedOptions={false}
-                          menuPlacement="auto"
-                          menuPortalTarget={document.body}
-                          menuPosition="fixed"
-                          styles={{ menuPortal: (base) => ({ ...base, zIndex: 20000 }) }}
-                          onMenuOpen={() => setSelectMenuOpen(true)}
-                          onMenuClose={() => setSelectMenuOpen(false)}
-                          options={columnOptions}
-                          value={columns}
-                          onChange={(selected) => c.setColumns(selected.map((option) => option.value))}
-                          placeholder="Choose columns…"
-                        />
-                      </div>
+                      <WorkflowEventColumnsSelect
+                        options={columnOptions}
+                        columns={columns}
+                        onChange={c.setColumns}
+                        onDraggingChange={setDraggingColumn}
+                      />
                     )}
                     <Button appearance="primary" onClick={c.submit} isDisabled={c.busy || c.exporting}>
                       Run query

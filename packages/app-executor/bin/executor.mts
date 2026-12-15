@@ -137,10 +137,6 @@ const executorReadyMessage = `Rivet app executor websocket listening on ${host}:
 let executorWebSocketReady = false;
 let exitingAfterStartupError = false;
 
-let restoreEditorActivity = 0;
-(
-  globalThis as typeof globalThis & { __rivetLegacyRestoreEditorActivity?: () => number }
-).__rivetLegacyRestoreEditorActivity = () => restoreEditorActivity;
 function acquireVmMigrationEditorLease(): (() => void) | null {
   const releaseWork = editorAcceptedWork.acquire();
   if (!releaseWork) return null;
@@ -166,19 +162,8 @@ function acquireVmMigrationEditorLease(): (() => void) | null {
   }
 }
 function acquireMigrationLease(): (() => void) | null {
-  if ((globalThis as typeof globalThis & { __rivetLegacyRestorePaused?: boolean }).__rivetLegacyRestorePaused)
-    return null;
   const controlRoot = process.env.RIVET_VM_MIGRATION_CONTROL_ROOT?.trim();
-  if (process.env.RIVET_RUNTIME_PROCESS_ROLE !== 'executor' || !controlRoot) {
-    restoreEditorActivity++;
-    let released = false;
-    return () => {
-      if (!released) {
-        released = true;
-        restoreEditorActivity--;
-      }
-    };
-  }
+  if (process.env.RIVET_RUNTIME_PROCESS_ROLE !== 'executor' || !controlRoot) return () => {};
   const activeRoot = join(controlRoot, 'vm-migration-active-editor-runs');
   mkdirSync(activeRoot, { recursive: true });
   const leasePath = join(activeRoot, `${process.pid}-${randomUUID()}`);
@@ -638,9 +623,12 @@ const rivetDebugger = startDebuggerServer({
 });
 
 process.on('SIGTERM', () => {
+  editorAcceptedWork.beginDrain();
+  // A native rolling update sends SIGTERM without a prior retirement command.
+  // Idle editors can discover the replacement. Retained runs keep their owner.
+  resumableSessions?.beginRetirement();
   rivetDebugger.webSocketServer.close();
   void shutdownSharedAppExecutorCodeWorkerPool();
-  editorAcceptedWork.beginDrain();
   void editorAcceptedWork
     .drain()
     .then(() => getAppExecutorHostOptions().onShutdown?.())

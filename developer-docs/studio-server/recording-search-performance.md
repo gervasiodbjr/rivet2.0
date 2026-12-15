@@ -6,12 +6,10 @@
 deletion and statistics HTTP handlers. It registers directly on the existing
 workflow router, after its cache policy and behind the app's operator-auth
 boundary. Search/cache/storage algorithms stay in their existing modules.
-The [separation record](recording-http-separation-plan.md) documents the preserved
-cancellation, pagination and response contracts and local validation.
 
-## Request-ID search improvements — November 11, 2026
+## Request-ID search
 
-The [implementation plan and measurements](recording-request-id-search-plan.md)
+The managed request-ID optimizations
 target **Any -> `$.request_id == value`** without schema, index, artifact-format
 or backfill changes. Managed searches now read minimal candidates, count once,
 and hydrate display/child metadata only for matches. The controller retains the
@@ -142,7 +140,7 @@ All time buckets use root execution start time, not individual provider call tim
 Verification:
 
 ```sh
-yarn workspace @valerypopoff/rivet-studio-server-api test:files src/tests/recording-statistics-sql.test.ts src/tests/managed-recordings.test.ts src/tests/sqlite-workflow-backend.test.ts
+yarn workspace @valerypopoff/rivet-studio-server-api test:files src/tests/recording-statistics-sql.test.ts src/tests/managed-recordings.test.ts src/tests/local-workflow-catalog.test.ts
 yarn workspace @valerypopoff/rivet-studio-server-api test:statistics-managed
 yarn workspace @valerypopoff/rivet-studio-server-api test:migration-managed
 PLAYWRIGHT_HEADLESS=1 PLAYWRIGHT_SLOW_MO=0 yarn studio-server:ui:observe run-statistics-modal.spec.ts run-cost-statistics.spec.ts
@@ -210,7 +208,7 @@ previous success file cannot fail a valid rerun or masquerade as fresh evidence.
 
 ## All-workflow scope
 
-The [Run recordings controller refactor](run-recordings-controller-refactor-plan.md)
+The Run recordings controller
 separates root browsing/search into `useRecordingRunsQuery.ts` and child-family
 loading into `useRecordingSubRuns.ts`. The parent retains catalog, session,
 selection and deletion coordination. This changes ownership, not the behavior
@@ -542,12 +540,12 @@ the package boundary with source-only imports to hide a stale build.
 Focused regression commands for all-workflow browsing, input search and statistics:
 
 ```sh
-yarn workspace @valerypopoff/rivet-studio-server-api run test:files src/tests/managed-recordings.test.ts src/tests/sqlite-workflow-backend.test.ts src/tests/recording-input-query-plan.test.ts src/tests/recording-input-filter.test.ts
-yarn workspace @valerypopoff/rivet-studio-server-api run test:files --test-name-pattern="all-workflow recordings" src/tests/workflow-recordings-http.test.ts
-yarn workspace @valerypopoff/rivet-studio-server-api run test:files src/tests/recording-statistics.test.ts src/tests/recording-statistics-sql.test.ts src/tests/workflow-recordings-http.test.ts
+yarn workspace @valerypopoff/rivet-studio-server-api run test:files src/tests/managed-recordings.test.ts src/tests/local-workflow-catalog.test.ts src/tests/recording-input-query-plan.test.ts src/tests/recording-input-filter.test.ts
+yarn workspace @valerypopoff/rivet-studio-server-api run test:files src/tests/recording-workflow-scope.test.ts src/tests/workflow-storage-routing.test.ts
+yarn workspace @valerypopoff/rivet-studio-server-api run test:files src/tests/recording-statistics.test.ts src/tests/recording-statistics-sql.test.ts src/tests/managed-recordings.test.ts
 ```
 
-For the Debug AI Cost reader, run `yarn exec tsx --test packages/core/test/model/AICostNode.test.ts packages/core/test/model/RunCostLedger.test.ts`. The real-processor fixtures cross repeated, parallel A → B → C project calls under both schedulers, check each project's subtree independently and the unchanged root total against recording accounting, and verify same-project helpers, explicit project reentry, invocation reuse, duplicate observations and concurrent-root isolation. Gated calls prove an earlier snapshot stays detached when a later call finishes with priced or unknown usage; the terminal summary still includes pending-work coverage. Scoped ledger tests check that missing-price evidence propagates to ancestors but not siblings. An independent ordered-call reference model verifies every scope/family snapshot, including pending coverage, after each mixed observation, guarding the incremental summaries against rounding, zero/unknown and cross-scope deduplication drift. With the local editor running, `yarn studio-server:ui:observe graph-call-path-node.spec.ts` verifies Debug-menu discovery, the three output labels, subtree scope text, icon, documentation link and an executed node's actual Run Activity row. These fixtures make no paid provider calls.
+For the Debug AI Cost reader, run `yarn workspace @valerypopoff/rivet2-core run test:files test/model/AICostNode.test.ts test/model/RunCostLedger.test.ts`. The real-processor fixtures cross repeated, parallel A → B → C project calls under both schedulers, check each project's subtree independently and the unchanged root total against recording accounting, and verify same-project helpers, explicit project reentry, invocation reuse, duplicate observations and concurrent-root isolation. Gated calls prove an earlier snapshot stays detached when a later call finishes with priced or unknown usage; the terminal summary still includes pending-work coverage. Scoped ledger tests check that missing-price evidence propagates to ancestors but not siblings. An independent ordered-call reference model verifies every scope/family snapshot, including pending coverage, after each mixed observation, guarding the incremental summaries against rounding, zero/unknown and cross-scope deduplication drift. With the local editor running, `yarn studio-server:ui:observe graph-call-path-node.spec.ts` verifies Debug-menu discovery, the three output labels, subtree scope text, icon, documentation link and an executed node's actual Run Activity row. These fixtures make no paid provider calls.
 
 With the development server running, set `PLAYWRIGHT_HEADLESS=1` and `PLAYWRIGHT_SLOW_MO=0`, then run `yarn studio-server:ui:observe run-recordings-modal.spec.ts`. This covers Any defaults, global pagination/filtering/deletion, retained recordings without a catalog project, stale counters, cancellation races, refresh without backdrop remounting, and narrow-screen control visibility. Use `PLAYWRIGHT_BASE_URL` if the server is not at the runner's default URL.
 

@@ -1,3 +1,4 @@
+import { SavedEventQueries } from './SavedEventQueries';
 import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import Button, { LoadingButton } from '@atlaskit/button';
 import type {
@@ -8,6 +9,7 @@ import type {
 } from '../../studio-server-shared/workflow-events-combine';
 import type { WorkflowEventRow } from '../../studio-server-shared/workflow-events-types';
 import { WorkflowEventSelect } from './WorkflowEventSelect';
+import { WorkflowEventsSection } from './WorkflowEventsSection';
 import { EventConditions } from './EventConditions';
 import {
   captureCombine,
@@ -17,7 +19,7 @@ import {
   resultFields,
   type CombineDraft,
 } from './workflowEventsCombineDraft';
-import { localTime } from './workflowEventsQuery';
+import { localTime, parseWorkflowEventRange, sampledEventType } from './workflowEventsQuery';
 import { CombineEventSource, recentCombineSources } from './CombineEventSource';
 import { requestCombinedEvents, workflowEventsRequest } from './workflowEventsApi';
 import { savedCombineResource } from './appSettingsApi';
@@ -25,7 +27,12 @@ import { useSavedEventDefinitions } from './useSavedWorkflowEventQueries';
 import { triggerBrowserDownload } from './workflowApi';
 import { prepareCombinedEventsCsv } from './workflowEventsCsv';
 type Source = CombineDraft['sources'][number];
-type Props = { draft: CombineDraft; setDraft: Dispatch<SetStateAction<CombineDraft>>; recent: WorkflowEventRow[] };
+type Props = {
+  draft: CombineDraft;
+  setDraft: Dispatch<SetStateAction<CombineDraft>>;
+  recent: WorkflowEventRow[];
+  onAccessDenied: () => void;
+};
 function cellContent(cell: CombineCell, field: CombineField, count: number) {
   if (field.kind !== 'matchCount' && count === 0) return <em>No match</em>;
   if (!cell.length) return <em>Missing</em>;
@@ -33,7 +40,7 @@ function cellContent(cell: CombineCell, field: CombineField, count: number) {
   if (field.kind === 'data' || value === null) return <code>{JSON.stringify(value)}</code>;
   return String(value);
 }
-export function CombineEventsPanel({ draft: d, setDraft: set, recent }: Props) {
+export function CombineEventsPanel({ draft: d, setDraft: set, recent, onAccessDenied }: Props) {
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(''),
     [page, setPage] = useState(0);
@@ -59,6 +66,7 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent }: Props) {
       onAccessDenied: () => {
         cancel();
         show(null);
+        onAccessDenied();
       },
       captureQuery: () => captureCombine(d),
       restoreQuery: (q) => {
@@ -94,6 +102,7 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent }: Props) {
         if (!controller.signal.aborted) {
           if ([401, 403].includes((e as { status?: number }).status ?? 0)) {
             show(null);
+            onAccessDenied();
             if (owner.current !== action) cancel();
           }
           setError(e instanceof Error ? e.message : 'Combine query failed.');
@@ -128,7 +137,7 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent }: Props) {
       const selector = s.selector;
       const result = await workflowEventsRequest(
         'fields',
-        { mode: 'combine', from: d.from, to: d.to, selector },
+        { mode: 'combine', ...parseWorkflowEventRange(d.from, d.to), selector },
         signal,
       );
       signal.throwIfAborted();
@@ -146,15 +155,7 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent }: Props) {
         for (const f of result.fields) {
           const k = JSON.stringify(f.field);
           if (f.field.kind === 'data' && !fs.has(k) && fs.size < 256)
-            fs.set(k, {
-              field: f.field,
-              type:
-                f.types.length === 1 && f.types[0] === 'number'
-                  ? 'number'
-                  : f.types.length === 1 && f.types[0] === 'boolean'
-                    ? 'boolean'
-                    : 'string',
-            });
+            fs.set(k, { field: f.field, type: sampledEventType(f.types) });
         }
         if (fs.size === old.fields.length) return current;
         return {
@@ -177,37 +178,8 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent }: Props) {
   }
   return (
     <>
-      <div className="workflow-events-controls">
-        <label>
-          Saved queries
-          <WorkflowEventSelect
-            label="Saved queries"
-            value={saved.selectedId}
-            options={[
-              { value: '', label: 'Unsaved query' },
-              ...saved.queries.map((q) => ({ value: q.id, label: q.name })),
-            ]}
-            onChange={saved.select}
-            disabled={saved.disabled}
-          />
-        </label>
-        <label>
-          Query name
-          <input value={saved.name} onChange={(e) => saved.setName(e.target.value)} maxLength={100} />
-        </label>
-        <Button onClick={saved.save} isDisabled={saved.disabled}>
-          {saved.selectedId ? 'Update query' : 'Save query'}
-        </Button>
-        {saved.selectedId && (
-          <Button onClick={saved.remove} isDisabled={saved.disabled}>
-            Delete saved query
-          </Button>
-        )}
-      </div>
-      {saved.error && <p role="alert">{saved.error}</p>}
-      {saved.saved && <p role="status">Saved queries updated.</p>}
-      <section className="workflow-events-panel">
-        <h3>Match on</h3>
+      <SavedEventQueries saved={saved} />
+      <WorkflowEventsSection title="Match on">
         <div className="workflow-events-controls">
           <WorkflowEventSelect
             label="Match on"
@@ -235,12 +207,12 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent }: Props) {
                 type="datetime-local"
                 step="0.001"
                 value={localTime(d[k])}
-                onChange={(e) => modify({ [k]: e.target.value ? new Date(e.target.value).toISOString() : '' })}
+                onChange={(e) => modify({ [k]: e.target.value })}
               />
             </label>
           ))}
         </div>
-      </section>
+      </WorkflowEventsSection>
       {d.sources.map((s, i) => (
         <CombineEventSource
           key={s.id}
@@ -260,8 +232,7 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent }: Props) {
       <Button isDisabled={d.sources.length >= 4} onClick={() => set(addCombineSource)}>
         Add source
       </Button>
-      <section className="workflow-events-panel">
-        <h3>Columns</h3>
+      <WorkflowEventsSection title="Columns">
         {d.columns.map((c, i) => {
           const s = d.sources.find((s) => s.id === c.alias);
           return (
@@ -315,11 +286,9 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent }: Props) {
         >
           Add column
         </Button>
-      </section>
-      <section className="workflow-events-panel workflow-events-conditions">
-        <h3>Result conditions</h3>
+      </WorkflowEventsSection>
+      <WorkflowEventsSection title="Result conditions" className="workflow-events-conditions">
         <EventConditions
-          typedOperators
           fields={resultOpts}
           query={d.conditions}
           onChange={(conditions) => modify({ conditions })}
@@ -327,7 +296,7 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent }: Props) {
             resultOpts.some((f) => f.name === name && f.field.kind === 'metadata' && f.field.name === 'runResult')
           }
         />
-      </section>
+      </WorkflowEventsSection>
       <div className="workflow-events-controls">
         <LoadingButton
           appearance="primary"

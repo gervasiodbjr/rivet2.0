@@ -52,22 +52,12 @@
   value: {{ .Values.vault.dotenvFileName | quote }}
 {{- end -}}
 
-{{- define "rivet.env.legacyRestore" -}}
-{{- $root := .root -}}
-- name: RIVET_LEGACY_RESTORE_ENABLED
-  value: {{ ternary "1" "0" (and $root.Values.legacyRestore.enabled (eq $root.Values.workflowStorage.backend "managed") (not $root.Values.compatibility.legacyStartupSettingsFiles)) | quote }}
-- name: RIVET_LEGACY_RESTORE_INSTALLATION
+{{- define "rivet.env.installation" -}}
+{{- $root := . -}}
+- name: RIVET_INSTALLATION_ID
   value: {{ printf "%s/%s" $root.Release.Namespace $root.Release.Name | quote }}
 - name: RIVET_DEPLOYMENT_PUBLISHED_EXECUTION_DEFAULTS
   value: {{ dict "mode" $root.Values.publishedExecutionAdmission.mode "maxActiveRunsPerPod" $root.Values.publishedExecutionAdmission.maxActiveRunsPerPod | toJson | quote }}
-{{- if and (eq (default "" .profile) "control") $root.Values.legacyRestore.enabled (not $root.Values.compatibility.legacyStartupSettingsFiles) }}
-- name: RIVET_LEGACY_RESTORE_ROOT
-  value: /data/rivet-restore
-{{- if or (gt (int $root.Values.replicaCount.execution) 0) $root.Values.autoscaling.execution.enabled }}
-- name: RIVET_LEGACY_RESTORE_EXECUTION_READY_URL
-  value: {{ printf "http://%s:%v/readyz" (include "rivet.serviceFqdn" (dict "root" $root "serviceName" (include "rivet.executionServiceName" $root))) $root.Values.service.execution.port | quote }}
-{{- end }}
-{{- end }}
 {{- end -}}
 
 {{- define "rivet.env.databasePool" -}}
@@ -86,7 +76,7 @@
 {{ include "rivet.env.databasePool" $root }}
 - name: RIVET_DEPLOYMENT_TOPOLOGY
   value: "replicated"
-{{ include "rivet.env.legacyRestore" (dict "root" $root "profile" (default "" .profile)) }}
+{{ include "rivet.env.installation" $root }}
 - name: RIVET_APP_DATA_ROOT
   value: {{ $appDataRoot | quote }}
 - name: RIVET_DEPLOYMENT_STORAGE_MODE
@@ -234,15 +224,13 @@
 - name: RIVET_REFERENCE_RECOVERY_ENABLED
   value: {{ ternary "1" "0" (and (eq .profile "control") $root.Values.referenceRecovery.enabled (not $root.Values.workflowSchema.maintenanceValidation) (not (default false $root.haMaintenance))) | quote }}
 {{- if $root.Values.ha.enabled }}
-{{- /* A paired pool retains its published schedule scope and pod template
-      while the editor changes to overlap. */}}
 - name: RIVET_HA_CONTROL_PLANE_MODE
-  value: {{ ternary "singleton" $root.Values.ha.controlPlane.mode (and (eq .profile "execution") $root.Values.ha.executionPools.enabled (eq $root.Values.ha.controlPlane.mode "singleton-overlap")) | quote }}
+  value: {{ $root.Values.ha.controlPlane.mode | quote }}
 {{- end }}
-{{ include "rivet.env.deploymentStorageBootstrap" (dict "root" $root "profile" .profile) }}
+{{ include "rivet.env.deploymentStorageBootstrap" $root }}
 {{- if eq .profile "control" }}
 - name: RIVET_PROJECT_BUNDLE_SCRATCH_ROOT
-  value: {{ ternary "/data/rivet-restore/bundles" "/data/project-bundles" (or (default false $root.haMaintenance) (has $root.Values.ha.controlPlane.mode (list "singleton" "singleton-overlap"))) | quote }}
+  value: {{ ternary "/data/rivet-maintenance/bundles" "/data/project-bundles" (eq (include "rivet.mountMaintenance" $root) "true") | quote }}
 - name: RIVET_INTERNAL_PUBLISHED_WORKFLOWS_BASE_URL
   value: {{ printf "http://%s:%v/internal/workflows" (include "rivet.serviceFqdn" (dict "root" $root "serviceName" (include "rivet.executionServiceName" $root))) $root.Values.service.execution.port | quote }}
 - name: RIVET_INTERNAL_LATEST_WORKFLOWS_BASE_URL
@@ -326,7 +314,7 @@
 {{- define "rivet.env.executorWorkload" -}}
 {{- $root := .root -}}
 {{- include "rivet.env.vaultDotenv" $root }}
-{{ include "rivet.env.legacyRestore" (dict "root" $root) }}
+{{ include "rivet.env.installation" $root }}
 - name: PORT
   value: {{ .port | quote }}
 - name: HOME

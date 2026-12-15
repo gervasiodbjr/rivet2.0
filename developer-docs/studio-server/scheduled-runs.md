@@ -1,12 +1,14 @@
 # Scheduled runs
 
-The [controller refactor and verification record](scheduled-runs-refactor-plan.md)
-describes the dashboard ownership split, preserved behavior and validation gates.
-
 The calendar-icon sidebar action immediately before Settings opens
 `ScheduledRunsModal.tsx`. Schedules are durable
 control-plane work, not browser timers or public endpoint self-requests. Closing
 the browser does not stop work; the server must be online.
+
+Short control-backend downtime is treated as lateness: a due occurrence can still
+run up to five minutes late, including with the skip policy. After that window,
+skip records a missed occurrence and latest catches up only the latest one. A
+restart never replays an accepted/running occurrence whose outcome is uncertain.
 
 ## Dashboard controls
 
@@ -254,8 +256,6 @@ blocks planned retirement, even with zero active tasks. It never relabels graph
 success, overwrites interruption evidence, or retries execution. Failure evidence
 is retained for operator reconciliation; a later successful poll cannot certify
 an earlier unknown result. Ordinary forced shutdown retains its grace deadline.
-The [HA implementation status](./ha-rolling-upgrades.md) distinguishes these
-prerequisites from a verified multi-replica rolling upgrade.
 
 Full local worker capacity does not stop due-time/lease housekeeping. A full
 worker calls the store with zero claim capacity; reconciliation continues, but
@@ -273,7 +273,7 @@ SQLite schedule files remain an offline legacy import format. Import preserves
 history and request receipts, disables schedules and retires queued/running work.
 Read-only verification must not modify a frozen source. Unsupported schemas fail
 closed; do not delete source files to repair an import. Review and enable restored
-schedules manually. See [storage retirement](local-storage-retirement.md).
+schedules manually. See [migration](vm-to-managed-migration.md).
 
 ## Verification
 

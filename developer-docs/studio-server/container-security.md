@@ -2,8 +2,8 @@
 
 Runtime images are a separate dependency boundary from Yarn and Cargo. Passing
 those audits does not certify NGINX, Alpine libraries or binaries copied into a
-container. Build Images now requires `scan-images` before promotion, alongside
-the existing functional, migration and HA gates. Scanning does not deploy anything.
+container. Build Images scans each component digest before making it available
+to the release manifest job. Scanning does not deploy anything.
 
 ## Qualification BusyBox floor: December 2, 2026
 
@@ -122,20 +122,17 @@ uses `cross-spawn 7.1.2`, `http-proxy-middleware 2.0.12`, `websocket-driver 0.8.
 `websocket-extensions 0.3.0`, `ws 8.23.1` and `tar 8.0.4`. No audit exception was
 added. The newer quarantined websocket-driver release was not admitted.
 
-The tar major version requires two compatibility changes:
+The tar major version requires the following compatibility patches.
 
-- The legacy restore inspector now pulls parser events inside a Node pipeline.
-  Entry/path/link/count/expanded-byte checks still precede extraction; pipeline
-  errors destroy the input/decompressor and reject restoration.
 - The pinned node-gyp patch supplies its checksum stream as tar's `input` rather
   than treating extraction as a writable stream. The pinned tar patch uses
   descriptor-based `fs.futimes` because Yarn's current `FileHandle.utimes` throws
   `Method not implemented`. It preserves timestamps without reopening paths or
   weakening extraction checks. ESM and CommonJS use the patched readable entry
   points. Remove these compatibility patches only after their upstream support
-  is verified with the existing restore and native-header-install checks.
+  is verified with native-header-install checks.
 
-Fresh Yarn audit and focused restore, runtime-library and WebSocket regressions
+Fresh Yarn audit and focused runtime-library and WebSocket regressions
 passed locally. A real node-gyp header download, checksum check and extraction
 also passed. Final image scans, normal hosted tests and qualification remain
 required before publication. The user approved this security publication as a
@@ -351,21 +348,15 @@ its normal CI scan before publication; the toolchain check does not replace it.
 
 ## Release gate
 
-- Each image-build lane resolves its completed candidate tag to an immutable
-  digest and immediately scans all of that service's architectures. Reused
-  proxy images also receive a fresh scan. The component receipt binds the image,
-  service, source SHA and pinned scanner; the same run/attempt owns its artifact.
-- After the candidate manifest is assembled, `scan-images` downloads those
-  receipts and runs `verify-container-scan.mjs`. It verifies the manifest's source
-  SHA against `GITHUB_SHA`, requires the exact platform set, and reassesses the
-  sanitized reports against every declared immutable digest. A producer's success
-  or `passed: true` alone is insufficient; wrong identities, incomplete evidence,
-  stale scans/databases and altered assessments fail closed. Kind and promotion
-  still require this final gate. This separates scan scheduling from the release
-  decision without weakening the vulnerability policy.
-- Proxy and web scan both Linux amd64 and arm64; API and executor scan amd64.
-  Workflow validation compares this coverage with the actual build matrix.
-  An architecture cannot be added to publication without extending the scan.
+- Each main image job scans the immutable digest returned by its build and
+  records sanitized reports for that service, run and attempt. A scan failure
+  prevents that job from handing the digest to the manifest job. All four
+  components must succeed before the workflow can publish `images.json`.
+- Proxy and web scan both Linux amd64 and arm64. API and executor scan amd64.
+  Keep `imagePlatforms` in the scanner aligned with the image build matrix.
+- The former candidate-manifest verification and qualification publication
+  tests remain available manually. The active security suite tests component
+  digests, platform selection, report assessment and runtime hardening directly.
 - Trivy 0.76.1 is itself digest-pinned. It runs in a temporary non-privileged,
   read-only-root container, without the Docker socket. Registry credentials are
   passed as environment variables, not command-line values or reports.
@@ -413,8 +404,8 @@ node scripts/ci/scan-container-images.mjs --archive artifacts/container-security
 Create the archive's parent directory first. Native command failures must stop
 the sequence; in PowerShell check `$LASTEXITCODE` after each command. Remote
 mode accepts `--image repository@sha256:... --platform linux/amd64` instead of
-`--archive`. CI mode uses `--manifest ... --service proxy --source-sha <40-char-sha>`
-(or `GITHUB_SHA`) and derives all required platforms. Archive scans bind evidence
+`--archive`. CI mode uses `--image repository@sha256:... --service proxy --source-sha <40-char-sha>`
+and derives all required platforms. Archive scans bind evidence
 to the archive SHA-256 and analyzed image ID, not a tag.
 
 The default cache is `artifacts/container-security-cache`; `--cache <directory>`
@@ -502,7 +493,7 @@ candidate. The follow-up keeps the strict scanner policy unchanged:
   not desktop's supported OS or project/recording formats.
 - API retains npm (**11.21.1**, same major as the Node 24 base) and pnpm
   (**10.34.8**, same major as before); executor retains npm for dynamic runtime
-  libraries and restore preparation. The static web server does not install
+  libraries. The static web server does not install
   packages at runtime, so only its unused npm/Yarn installations are omitted.
   Do not remove package installation from the graph-capable containers.
   Production Compose source builds point to this same web Dockerfile rather than

@@ -1,6 +1,11 @@
 import { expect, test } from '@playwright/test';
+import { fileURLToPath } from 'node:url';
+import { productionServer } from '../production/server.mjs';
+import { listenTestServer } from '../../studio-server-api/src/tests/helpers/http-server-harness';
+import { startOAuthHttpFixture } from '../../studio-server-api/src/tests/helpers/oauth-http-fixture';
 import { serializeProject, TextNodeImpl, type GraphId, type Project, type ProjectId } from '@valerypopoff/rivet2-core';
 import {
+  ensureHaBrowserActionsVisible,
   saveHaBrowserProject,
   selectHaBrowserRecordingWorkflow,
 } from '../../../deploy/studio-server/scripts/lib/ha-browser-probe.mjs';
@@ -179,3 +184,58 @@ for (const status of ['succeeded', 'failed'] as const) {
     expect(requests).toContain('/api/workflows/recordings/workflows/owned/runs');
   });
 }
+
+test('dashboard access requires a valid key and reuses the session cookie', async ({ page, context }) => {
+  test.setTimeout(90_000);
+  const fixture = await startOAuthHttpFixture(undefined, { uiAuthMode: 'key' });
+  try {
+    const frontend = await productionServer({ root: fileURLToPath(new URL('../dist/', import.meta.url)) });
+    const assets = await listenTestServer(frontend.server);
+    try {
+      await mockHostedEditorBootstrap(context);
+      await context.route('**/api/workflows/tree', (route) =>
+        route.fulfill({
+          json: { root: '/workflows', folders: [], projects: [], sync: { epoch: 'browser-auth', revision: 0 } },
+        }),
+      );
+      // Gate only the dashboard document. Let Chromium load and cancel editor chunks directly.
+      const dashboard = assets.baseUrl + '/';
+      const checks: number[] = [];
+      await context.route(dashboard, async (route) => {
+        const check = await context.request.get(fixture.baseUrl + '/ui-auth/check');
+        checks.push(check.status());
+        if (check.status() === 204) return route.continue();
+        const prompt = await context.request.get(fixture.baseUrl + '/ui-auth/prompt');
+        return route.fulfill({ response: prompt });
+      });
+
+      await page.goto(dashboard);
+      await expect(page.locator('#gate-key')).toBeVisible();
+      const rejected = await context.request.post(fixture.baseUrl + '/__rivet_auth', { data: { key: 'wrong-key' } });
+      expect(rejected.status()).toBe(401);
+      expect((await context.cookies(fixture.baseUrl)).some((cookie) => cookie.name === 'rivet_ui_token')).toBe(false);
+      const login = await context.request.post(fixture.baseUrl + '/__rivet_auth', {
+        data: { key: 'oauth-fixture-key' },
+      });
+      expect(login.status()).toBe(204);
+      await page.goto(dashboard);
+      await ensureHaBrowserActionsVisible(page);
+      expect(await context.cookies(fixture.baseUrl)).toContainEqual(
+        expect.objectContaining({ name: 'rivet_ui_token', httpOnly: true }),
+      );
+      await page.reload();
+      await expect(page.getByRole('button', { name: 'Run recordings', exact: true })).toBeVisible();
+      await expect(page.locator('#gate-key')).toHaveCount(0);
+      expect(checks).toEqual([401, 204, 204]);
+    } finally {
+      try {
+        await context.unrouteAll({ behavior: 'wait' });
+        await page.close();
+      } finally {
+        await assets.close();
+      }
+    }
+  } finally {
+    await fixture.close();
+  }
+});

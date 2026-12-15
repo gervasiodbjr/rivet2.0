@@ -6,6 +6,36 @@ import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { runLocalCommand } from './local-command.mjs';
 import { runManagedGateCommand } from '../../deploy/studio-server/scripts/lib/managed-gate-command.mjs';
+import { fileURLToPath } from 'node:url';
+
+if (process.platform === 'win32') {
+  for (const scenario of ['acknowledged', 'lost-ack', 'cancelled', 'expired', 'in-flight-timeout']) {
+    test(`Windows owned fixture cleanup: ${scenario}`, { timeout: 15000 }, async (t) => {
+      const root = fileURLToPath(new URL('../../', import.meta.url));
+      const result = await runLocalCommand(
+        process.execPath,
+        [
+          path.join(root, '.yarn/releases/yarn-4.17.1.cjs'),
+          'workspace',
+          '@valerypopoff/rivet-studio-server-api',
+          'exec',
+          'tsx',
+          'src/tests/managed-history-cleanup.windows.ts',
+          scenario,
+        ],
+        { timeoutMs: 12000, killAfterMs: 100, signal: t.signal, maxOutputBytes: 128 * 1024 },
+      );
+      const reports = result.stdout
+        .split(/\r?\n/)
+        .filter((line) => line.startsWith('{'))
+        .map((line) => JSON.parse(line));
+      assert.equal(reports.length, 1);
+      assert.equal(reports[0].scenario, scenario);
+      assert.equal(reports[0].platform, 'win32');
+      assert.equal(reports[0].passed, true);
+    });
+  }
+}
 
 function logs(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rivet-command-log-'));
@@ -39,25 +69,42 @@ test('an output overflow still fails and never writes beyond its combined limit'
       maxOutputBytes: 1024,
       signal: AbortSignal.timeout(5000),
       allowFailure: true,
+      retainOnFailure: true,
     }),
     { code: 'RIVET_COMMAND_OUTPUT_LIMIT' },
   );
   assert.ok(fs.statSync(log).size <= 1024);
 });
 
-test('a failed output observer stops its owned command and preserves that error', async () => {
-  const failure = new Error('fixture log write failed');
-  await assert.rejects(
-    runManagedGateCommand(process.execPath, ['-e', "process.stdout.write('ready');setInterval(()=>{},1000)"], {
-      maxOutputBytes: 1024,
-      signal: AbortSignal.timeout(5000),
-      onOutput() {
-        throw failure;
-      },
-    }),
-    (error) => error === failure,
-  );
+test('a failed output observer stops its owned command and preserves that error with or without logging', async (t) => {
+  const failure = Object.freeze(new Error('fixture log write failed'));
+  for (const log of [undefined, logs(t)])
+    await assert.rejects(
+      runLocalCommand(
+        process.execPath,
+        ['-e', "process.on('SIGTERM',()=>process.exit(17));process.stdout.write('ready');setInterval(()=>{},1000)"],
+        {
+          log,
+          retainOnFailure: true,
+          maxOutputBytes: 1024,
+          signal: AbortSignal.timeout(5000),
+          onOutput() {
+            throw failure;
+          },
+        },
+      ),
+      (error) => error === failure,
+    );
   await assert.rejects(runManagedGateCommand(process.execPath, ['-e', ''], { onOutput() {} }), /bounded capture/);
+});
+
+test('a logged command rejects an invalid output observer before opening its log or starting a process', async (t) => {
+  const log = logs(t);
+  await assert.rejects(
+    runLocalCommand('must-not-start', [], { log, onOutput: 42 }),
+    /output observer must be a function/,
+  );
+  assert.equal(fs.existsSync(log), false);
 });
 
 test('a cancelled local command preserves its partial output and original rejection', { timeout: 15000 }, async (t) => {

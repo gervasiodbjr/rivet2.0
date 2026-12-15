@@ -57,7 +57,10 @@ export async function authenticateIfNeeded(page: Page) {
  * the hosted shell still initializes its configuration and shared evaluation
  * library before it can mount the editor.
  */
-export async function mockHostedEditorBootstrap(page: Page, options: { workflowEvents?: boolean } = {}): Promise<void> {
+export async function mockHostedEditorBootstrap(
+  page: Pick<Page, 'route'>,
+  options: { workflowEvents?: boolean } = {},
+): Promise<void> {
   // Isolated editor fixtures have no ambient server credentials. Avoid sending
   // optional provider lookups to a local API (or flooding CI's proxy logs).
   // A scenario can install its own more-specific route after this default.
@@ -101,6 +104,52 @@ export async function mockHostedEditorBootstrap(page: Page, options: { workflowE
       },
     });
   });
+}
+
+export const localStorageSettings = {
+  storageMode: 'managed',
+  artifactsHostPath: '../',
+  databaseMode: 'managed',
+  databaseSslMode: 'disable',
+  databaseConnectionStringConfigured: true,
+  storageUrl: '',
+  objectStorageBucket: 'rivet',
+  objectStorageEndpoint: 'http://minio:9000',
+  objectStorageRegion: 'us-east-1',
+  objectStoragePrefix: 'workflows/',
+  objectStorageForcePathStyle: true,
+  deploymentManaged: true,
+  storageAccessKeyId: 'fixture-public-id',
+  storageAccessKeyConfigured: true,
+  updatedAt: null as string | null,
+  source: 'default',
+};
+
+/** Dashboard-only tests use the real shell with an empty tree and a lightweight editor handshake.
+ * Register scenario-specific API routes afterwards so unexpected requests never reach a local server.
+ */
+export async function mockDashboardShell(page: Page) {
+  await page.route(
+    (url) => url.pathname.startsWith('/api/'),
+    (route) => route.fulfill({ status: 503, json: { error: 'Unconfigured dashboard fixture route' } }),
+  );
+  await mockHostedEditorBootstrap(page);
+  await page.route('**/api/workflows/tree', (route) =>
+    route.fulfill({
+      json: { root: '/workflows', sync: { epoch: 'dashboard-fixture', revision: 0 }, folders: [], projects: [] },
+    }),
+  );
+  await page.route(
+    (url) => url.pathname === '/' && url.searchParams.has('editor'),
+    (route) =>
+      route.fulfill({
+        contentType: 'text/html',
+        body: `<script>
+        window.__rivetEditorBootstrapState = 'ready';
+        window.onload = () => parent.postMessage({ type: 'editor-ready', editorInstanceId: 'fixture-editor' }, location.origin);
+      </script>`,
+      }),
+  );
 }
 
 /** Most feature fixtures use the full action menu; compact-menu checks opt out. */

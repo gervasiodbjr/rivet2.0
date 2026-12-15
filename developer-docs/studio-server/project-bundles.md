@@ -38,8 +38,6 @@ open finishes before its deletion is applied, so a late load cannot reopen the
 deleted member. The same ordering covers ordinary project deletion.
 Queued commands read the current workspace store directly, so a load completed
 in the previous command is visible before React renders the next frame.
-The [bundle actions separation record](bundle-actions-separation-plan.md)
-documents the behavior contract and local verification.
 
 ## Explicit Studio Server containers
 
@@ -195,7 +193,6 @@ selected Older project blobs and visible direct definitions, never whole-bundle
 execution closures or dataset blobs. Reads propagate cancellation/deadlines; parsed
 immutable references have an eight-entry/64 MiB serialized-size cache. This needs
 no schema migration, indexing, backfill or background job. See the
-[implementation and acceptance plan](bundle-comparison-plan.md) and
 [editor bridge](editor-bridge.md) for the ownership contract.
 The user-facing matching, editing and navigation guide is
 [Comparing Studio Server bundles](../../packages/docs/docs/user-guide/working-with-projects.md#comparing-studio-server-bundles).
@@ -401,10 +398,6 @@ the merged revisions; no backfill, schema migration, new worker or Kubernetes
 change is required. Filesystem/SQLite and extracted Desktop bundles retain their
 existing capability boundary and do not expose this action.
 
-Implementation and validation details are tracked in the
-[bundle merge plan](bundle-merge-plan.md). UI ownership, baseline characterization
-and validation are recorded in the
-[Bundle Merge controller refactor](bundle-merge-controller-refactor-plan.md).
 Regression owners are
 bundle-merge-plan.test.ts, bundle-merge-suggestions.test.ts, managed-bundle-merge.test.ts, the real local
 PostgreSQL/MinIO bundle-merge contract, web bundle-merge.test.ts, existing hosted
@@ -637,10 +630,21 @@ requests are real HTTP requests, never Playwright mocks, and have no operator
 cookie. The test proxy preserves those actual service headers rather than repairing
 missing/wrong credentials; negative requests verify that distinction. Each repeated
 run must deliver fresh root completion and Subgraph result events, not merely retain
-the previous run's successful node styling. The fixture removes only its own child
-processes, exact containers and their image-created anonymous volumes, and verifies
-that the recorded test volumes are gone. It never prunes Docker or deletes unrelated
-volumes. Diagnostic attachment failures cannot skip runtime cleanup.
+the previous run's successful node styling.
+
+The `hosted-subgraph-auth`, `hosted-save-as` and `backend-restart` browser tests
+share a test-scoped Playwright runtime. PostgreSQL and MinIO use disposable
+`tmpfs` data directories and `--rm`. The fixture stops its children and removes
+its containers after success, failure or timeout, even if diagnostics fail.
+Before launch it records a unique `rivet.test.hosted-subgraph=<uuid>` owner in
+the current Playwright run's temporary directory. Both the CI and observe
+runners check unfinished owners at teardown so a worker crash during setup
+cannot strand a running store. Cleanup targets only matching container IDs
+and keeps the images cached for future runs.
+
+If the whole runner is killed or Docker is unavailable, inspect
+`docker ps -a --filter label=rivet.test.hosted-subgraph` and confirm the owning
+test has ended before removing its exact IDs. Other runs may still be active.
 
 To reproduce locally, build the API and hosted executor first, serve the web
 preview on loopback, then run:
@@ -701,18 +705,6 @@ chain untouched: the workflow row lock protects its current location, and saves
 must not acquire topology after that row lock. The managed integration regression
 holds a topology lease while both unchanged and edited full-service saves finish;
 checking only the final workflow UPDATE would miss folder-preparation regressions.
-
-Legacy restore recognizes the four source-owned topology triggers and the
-recording-evidence deletion trigger, matching their full PostgreSQL trigger
-definitions and function bodies, public namespace,
-language, invoker security and absence of function-local configuration. A matching
-name is insufficient: custom triggers, altered guards, cross-table dependencies,
-RLS and inheritance still block replacement before deletion. Migration SQL and
-checksums are unchanged; the restore boundary accepts the guards already installed
-by migrations 16 and 20. The disposable PostgreSQL/MinIO migration test covers successful
-restore plus changed bodies, security/configuration, disabled/replaced/custom
-triggers and an unrelated table referencing Rivet. Unrelated SQL/S3 sentinels
-must survive the complete import/verification cycle.
 
 Authenticated POST operations under `/api/workflows/bundles` provide creation
 (`/`), conversion (`/kind`), preview (`/:id/preview`) and duplication
@@ -991,8 +983,7 @@ implementation boundaries, not a claim that a deployment has already been upgrad
 | Keep existing portable artifacts, desktop runtimes and storage compatibility paths working                                            | Existing import/Node contracts retained; unsupported backends advertise no new container actions                 |
 
 Coordinated publication and endpoint cutover remain outside this container plan.
-Merge-back between copies is specified separately in the
-[Bundle merge implementation plan](bundle-merge-plan.md) and is implemented for
+Merge-back between copies is implemented for
 managed saved drafts with only needed project/graph correspondences. Container-level download
 reuses the existing portable archive
 and job owner rather than introducing another transfer format or scheduler.
@@ -1021,7 +1012,7 @@ a shared database are not changed.
 This function change alters the verified schema fingerprint. Schema-16 images
 cannot verify/restart against schema 17, so the rollback floor is 17 and adoption
 requires the supported maintenance upgrade, not a widened compatibility window
-or a manual live SQL patch. See [deployment contracts](deployment-operations.md#schema-17-folder-parent-repair).
+or a manual live SQL patch. See [recovery](release.md#failure-and-recovery).
 
 `verify-managed-workflow-schema.mjs` runs the real schema-16 failure, transactional
 repair, invalid-input rollback, nested/root/ordinary-folder moves, wildcard names,
@@ -1078,9 +1069,7 @@ existing body validation. Folder/project creation, project copying and project
 upload call the guarded structural owner directly; there is no alternate HTTP
 write path or storage-mode selector. The old move, rename and delete handlers
 retain their parsers and schemas but contain only the compatibility rejection.
-Trusted internal catalog calls retain their explicit API. The
-[project-tree route cleanup record](project-tree-route-refactor-plan.md)
-documents the preserved admission, result and recovery contracts.
+Trusted internal catalog calls retain their explicit API.
 
 One managed transaction owns the topology lock, receipt check, identity checks,
 catalog operation and durable result. The catalog reuses that transaction; it
@@ -1104,8 +1093,7 @@ The browser sends a modifying request once and, after an uncertain response, may
 look up its receipt once. An unknown outcome remains explicit and requires a
 library refresh, not a silent write retry. Admission is capped at 15 minutes by
 the server; receipts older than their deadline plus 24 hours are pruned in bounded
-batches during subsequent mutations. There is no extra worker or timer. Restore
-and explicit storage reset clear receipts with their owning catalog.
+batches during subsequent mutations. There is no extra worker or timer.
 
 One-click bundle duplication uses the same receipt policy and the digest-only
 `/namespace/receipt` lookup. The older `/:id/duplicate/recover` remains an
@@ -1311,8 +1299,8 @@ crash or unavailable cleanup queue can leave orphaned objects; existing managed
 reconciliation inventories them conservatively. No write is automatically replayed
 to resolve uncertainty. Ordinary content-only saves retain their existing path,
 conflict handling and lock scope while benefiting from the same retention rule.
-The unused `importProjectBundleWithBackend` facade was removed; managed import
-still uses its existing owner and routes, with unchanged portable formats.
+The project bundle route validates the destination and structural mutation,
+then passes the uploaded files to the bundle repository's `importFiles` method.
 
 Structural completion queues `useWorkflowLibraryTreeSync` through the existing
 tree owner. Sidebar refresh does not depend on editor readiness. When available,
@@ -1399,14 +1387,10 @@ These checks do not qualify a deployed provider or apply the schema upgrade to
 an existing installation. Schema-17 adoption still follows the documented
 maintenance and recovery procedure; no audit or repair runs automatically.
 
-The compatibility gate also runs `project-bundle.test.ts`,
-`project-bundle-sqlite.test.ts` and `sqlite-workflow-backend.test.ts`, plus the
-desktop `TauriIOProvider`, workspace-save and load-project suites. The filesystem
-HTTP fixture distinguishes an unguarded import (428, refresh/admission required)
-from an admitted import on an unsupported backend (409, managed storage required).
-It must not weaken the admission guard to reach the old unsupported-backend
-assertion. Ordinary filesystem/SQLite exports, range downloads, project saves,
-moves and desktop provider behavior retain their compatibility coverage.
+Run `project-bundle.test.ts` and `project-bundle-import.test.ts` for the
+portable format. Use `test:async-managed` for the managed upload and export
+routes, receipt handling and rollback. The desktop `TauriIOProvider`,
+workspace-save and load-project suites cover local files.
 
 Local verification does not constitute a production audit, schema-17 adoption or
 provider qualification. Production adoption and any reviewed historical repair
@@ -1580,6 +1564,12 @@ import does not parse the same large sidecar twice.
 Legacy bundles containing multiple versions of the same project require re-export
 with one bundle-wide version selection; import never arbitrarily picks a version.
 
+The route validates the structural mutation and passes the destination and files
+to `bundles.importFiles`. The receipt hash covers the submitted command before
+preparation generates project IDs. A matching committed retry returns the original
+result without parsing the bundle again. The repository rechecks for a concurrent
+commit after preparation, before uploading revisions, and inside the transaction.
+
 Preparation gives each project a fresh metadata ID, retaining graph/node/port IDs,
 wires and attached data. It remaps cross-project Subgraphs (including prefab source
 nodes and saved node variants), legacy references/aliases and dataset ownership to the new group; obsolete
@@ -1646,8 +1636,8 @@ through the normal recording API before later recording contracts run.
   missing portable target bindings retain the same caller location. Library errors
   point to the graph-local instance ID, not the Library definition's source node.
 - API `routes/workflows/project-bundle.ts` collects all graphs, not only Main.
-  It reuses the execution snapshot resolver for filesystem, SQLite and managed
-  storage, including the datasets belonging to the selected revision. Raw project
+  It uses the execution repository to resolve project snapshots and the
+  datasets belonging to the selected revision. Raw project
   bytes, project/graph/node IDs and attached data are preserved; no graph flattening
   or reference rewriting is performed.
 - The dialog selects **Published** or **Saved latest** for the entire closure,
@@ -1835,9 +1825,7 @@ Each run gets isolated dependency projects and datasets; mutations do not leak
 into another run or another version of the same project.
 Root runs project live dependency node/graph events into matching bundle tabs,
 including inactive tabs, in Browser, desktop Node and hosted Node editor mode.
-The [execution-routing refactoring plan](./execution-routing-refactoring-plan.md)
-consolidates identity, admission, lifetime and display-state ownership around this
-behavior. Its shared binding/admission/canonical-store implementation is described
+Shared binding, admission and canonical-store responsibilities are described
 in [Execution coordination](../EXECUTION-COORDINATION.md); existing command and
 recording ownership remains unchanged.
 The dated [functional baseline](../EXECUTION-ROUTING-BEHAVIOR-BASELINE.md) is the
@@ -2008,26 +1996,20 @@ none of these checks restrict editing extracted bundle files.
 
 ### Storage-backend contract
 
-The serving backend, not the presence of a project path on the VM, selects the
-source reader. Bundle preparation uses the same saved-version resolver as execution:
+Bundle preparation uses the project repository for the saved source and the
+execution repository to resolve referenced projects and matching datasets.
+PostgreSQL selects each revision. The API reads its blobs from object storage.
+The bundle repository supplies explicit membership and checks its fingerprint
+again before the export completes. Source changes reject publication.
 
-| Source setup            | Project and dataset snapshot authority                                                          | Downloadable ZIP                 |
-| ----------------------- | ----------------------------------------------------------------------------------------------- | -------------------------------- |
-| Legacy VM files         | Saved project/sidecar files or the selected published snapshot, under the filesystem read fence | Private API disk scratch         |
-| Local SQLite            | Catalog-selected immutable local artifacts; virtual project paths need not exist as files       | Private API disk scratch         |
-| S3 + managed PostgreSQL | PostgreSQL selects the revision; S3 supplies that revision's project and matching dataset blobs | Private control-API disk scratch |
+The UI selection **Published** or **Saved latest** applies to every project and
+its matching datasets. Older clients without a policy retain per-call versions
+and separate datasets. Authenticated ZIP download and Range resume use private
+control-API disk scratch. The browser receives no object storage URL.
 
-Managed mode never reconstructs project files in the legacy workflows directory
-or hands the browser an S3 object URL. Authenticated ZIP download and Range resume
-are identical across the three setups, independent of bucket prefixes or virtual
-project paths. UI **Published**/**Saved latest** applies to every project and its
-matching datasets. Legacy clients without a policy retain per-call versions and
-separate datasets. Source changes reject publication.
-
-All setups still require writable export scratch and enough space for compressed
-output plus headroom. Managed source storage does not eliminate that requirement.
-Compose supplies the same disk volume for local and managed VM deployments; Helm
-routes `/api/*` to the singleton control backend with its dedicated export volume.
+Reserve enough writable space for compressed output plus headroom. Compose
+supplies an export volume. Helm routes `/api/*` to the singleton control backend
+with its dedicated export volume.
 Custom launchers must provide private writable scratch. Source credentials and
 database connection/SSL configuration remain the normal storage prerequisites;
 export creates neither database migrations nor new bucket permissions.
@@ -2143,12 +2125,24 @@ sets export ownership and 0700 permissions instead of bypassing the production f
 Compose passes optional payload/scratch budgets and the free-space reserve with
 their normal defaults. These are limits/headroom, not preallocated disk space.
 
-The Helm control backend uses a dedicated node-disk `emptyDir` at the same path,
-bounded by `writableVolumeLimits.projectBundles` (default `3Gi`: the `2Gi` export
-budget plus reserve and journal headroom). Execution, Evaluation, web
-and proxy containers do not mount it. Container restarts retain it within the Pod;
-Pod replacement discards exports, which can be prepared again. Increasing export
-budgets also requires enough volume and whole-Pod ephemeral-storage capacity.
+In standalone Kubernetes, the control backend mounts a node-disk `emptyDir` at
+`/data/project-bundles`. Its `writableVolumeLimits.projectBundles` default of `3Gi`
+covers the `2Gi` export budget, reserve and journal overhead. Pod replacement
+discards these exports. Prepare them again if needed.
+
+HA owners use `/data/rivet-maintenance/bundles` on the
+[maintenance claim](external-storage-deployment.md) instead. During an overlap
+handover the supervisor withdraws the owner descriptor, closes request admission
+and waits for accepted work to drain before releasing the disk lock. An
+interrupted job on disk is reconciled when the next owner opens its scratch.
+The separate read-only bridge inspection still rejects unfinished or uncertain
+journals. It never modifies them.
+
+A control process with `RIVET_HA_MAINTENANCE=1` serves authenticated workflow
+management and health and lifecycle requests only. It starts no hosted execution
+pool, editor debugger or web-app gateway. The overlap worker must keep file
+descriptor 3 available for its inherited lock. A singleton control server that
+also owns maintenance continues serving user workloads.
 
 The old fixed 512 MiB reserve rejected even tiny exports on an empty 512 MiB tmpfs.
 The incremental writer no longer has that requirement, but large retained ZIPs
@@ -2223,9 +2217,9 @@ yarn workspace @valerypopoff/rivet2-node exec tsx --test test/projectBundle.test
 yarn workspace @valerypopoff/rivet-app test:files src/io/DesktopProjectBundle.test.ts src/io/TauriIOProvider.test.ts src/hooks/useLoadProject.test.tsx
 yarn workspace @valerypopoff/rivet-app-executor exec tsx --test bin/executor.projectBundle.test.mts bin/executor.outputSelection.test.mts
 cargo test --manifest-path packages/app/src-tauri/Cargo.toml --offline project_bundle --no-default-features
-yarn workspace @valerypopoff/rivet-studio-server-api exec tsx --test src/tests/project-bundle.test.ts src/tests/project-bundle-sqlite.test.ts src/tests/sqlite-workflow-backend.test.ts src/tests/managed-execution-service.test.ts
+yarn workspace @valerypopoff/rivet-studio-server-api exec tsx --test src/tests/project-bundle.test.ts src/tests/project-bundle-import.test.ts src/tests/managed-bundles.test.ts src/tests/managed-execution-service.test.ts
 yarn workspace @valerypopoff/rivet-studio-server-api run test:files src/tests/kubernetes-contract.test.ts src/tests/proxy-image-contract.test.ts
-node --test deploy/studio-server/scripts/staging-docker.test.mjs deploy/studio-server/scripts/local-upgrade-rehearsal-safety.test.mjs
+node --test deploy/studio-server/scripts/staging-docker.test.mjs
 node --test scripts/ci/api-test-shards.test.mjs
 $env:PLAYWRIGHT_HEADLESS='1'
 $env:PLAYWRIGHT_SLOW_MO='0'
@@ -2313,8 +2307,7 @@ every writable API storage directory and its ownership loop covers exactly those
 mounts, independent of directory order. The export root must receive private 0700
 permissions. New storage mounts must extend this coverage, not preserve an old
 literal shell-loop snapshot. Include this test when changing export deployment.
-The SQLite fixture installs an isolated serving selection; supervisor startup and
-migration validation remain covered by the local-upgrade tests.
+Use the [managed migration tests](development.md#storage-verification-commands) for import and recovery.
 
 For managed end-to-end verification, reuse the existing opt-in owned-services gate:
 

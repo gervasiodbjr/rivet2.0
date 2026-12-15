@@ -2,7 +2,7 @@
 
 ## Before committing or pushing
 
-- Before pushing Studio Server release/deployment changes, validate the final local commit with the required pre-push profile in `developer-docs/studio-server/clean-local-source-checks.md`. Use `--pre-push --base <full-base-sha> --sha <full-source-sha>` and select the applicable browser shard for UI-affecting changes. A local commit supplies the immutable input; a source-only pass is not this gate.
+- CI on the pull request must be green; run the affected tests locally. Studio Server releases use `developer-docs/studio-server/release.md`; the former mandatory Docker pre-push profile is retired.
 
 - Read `developer-docs/studio-server/ci-pre-push.local.md` when it exists. It records repeatable CI pitfalls and the checks that prevent them; apply only entries relevant to the final diff.
 - Check it during commit preparation and again before pushing if the changes or validation results have changed. Do not repeat already completed checks against unchanged code without a reason.
@@ -29,6 +29,15 @@
 When adding Studio Server features or making significant changes, load the relevant Markdown docs under `developer-docs/studio-server/`.
 
 After the feature is implemented or changes are made and tested, update the relevant Markdown docs under `developer-docs/studio-server/`.
+
+## Documentation
+
+Update the guide that owns the behavior when changing code. Keep public setup,
+current contracts, reproducible checks, recovery steps and the reasons behind
+important decisions. Put unresolved Studio Server work in the existing backlog.
+Keep implementation plans, run logs and completed investigations out of tracked
+docs. Git history preserves previous versions. When retiring a guide, update
+its incoming links and check any repository or migration rules that name it.
 
 ## Kubernetes
 

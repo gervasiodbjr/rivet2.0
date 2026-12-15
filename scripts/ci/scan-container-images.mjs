@@ -6,7 +6,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { assertStudioServerReleaseManifest } from '../../deploy/studio-server/scripts/lib/studio-server-release-manifest.mjs';
+import { ensureWindowsScanner, nativeScannerEnvironment } from './native-container-scanner.mjs';
 
 export const nginxImage = 'nginx:1.30.7-alpine@sha256:bef154735288bc38d99fac41ae63730684bcc661503673a04a0f9bc526ba8598';
 export const scannerImage =
@@ -26,15 +26,6 @@ const digestPattern = /^sha256:[a-f0-9]{64}$/;
 const immutableImage = /^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/;
 const severities = new Set(['UNKNOWN', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL']);
 const nonEmptyString = (value) => typeof value === 'string' && value.trim().length > 0;
-
-export function candidateScanTargets(input, service, expectedSha) {
-  const manifest = assertStudioServerReleaseManifest(input);
-  assert.equal(manifest.state, 'candidate', 'Scan the candidate before promotion');
-  assert.match(expectedSha, /^[a-f0-9]{40}$/, 'Expected source SHA is required');
-  assert.equal(manifest.source.sha, expectedSha, 'Candidate source differs from this workflow');
-  assert.ok(Object.hasOwn(imagePlatforms, service), 'Unknown runtime image component');
-  return componentScanTargets(`${manifest.images[service].repository}@${manifest.images[service].digest}`, service);
-}
 
 export function componentScanTargets(image, service) {
   assert.ok(Object.hasOwn(imagePlatforms, service), 'Unknown runtime image component');
@@ -126,6 +117,50 @@ export function assessContainerReport(report, { platform, image, database, now =
   };
 }
 
+export function scannerCliArguments({
+  platform,
+  image,
+  archive,
+  layout = {
+    config: '/scan-config/trivy.yaml',
+    ignore: '/scan-config/empty.ignore',
+    cache: '/cache',
+    report: '/reports/trivy.raw.json',
+    archive: '/input/image.tar',
+  },
+}) {
+  assert.ok(['linux/amd64', 'linux/arm64'].includes(platform), 'Unsupported image platform');
+  assert.ok(Boolean(image) !== Boolean(archive), 'Choose exactly one immutable image or local image archive');
+  if (image) assert.match(image, immutableImage, 'Mutable image references are not accepted');
+  return [
+    'image',
+    '--config',
+    layout.config,
+    '--ignorefile',
+    layout.ignore,
+    '--cache-dir',
+    layout.cache,
+    '--timeout',
+    '10m',
+    '--no-progress',
+    '--scanners',
+    'vuln',
+    '--severity',
+    [...severities].join(','),
+    '--ignore-unfixed=false',
+    '--exit-code',
+    '0',
+    '--format',
+    'json',
+    '--list-all-pkgs',
+    '--output',
+    layout.report,
+    '--platform',
+    platform,
+    ...(archive ? ['--input', layout.archive] : ['--image-src', 'remote', image]),
+  ];
+}
+
 export function scannerArguments({
   output,
   cache,
@@ -177,31 +212,7 @@ export function scannerArguments({
       .filter((key) => process.env[key])
       .flatMap((key) => ['--env', key]),
     scannerImage,
-    'image',
-    '--config',
-    '/scan-config/trivy.yaml',
-    '--ignorefile',
-    '/scan-config/empty.ignore',
-    '--cache-dir',
-    '/cache',
-    '--timeout',
-    '10m',
-    '--no-progress',
-    '--scanners',
-    'vuln',
-    '--severity',
-    [...severities].join(','),
-    '--ignore-unfixed=false',
-    '--exit-code',
-    '0',
-    '--format',
-    'json',
-    '--list-all-pkgs',
-    '--output',
-    '/reports/trivy.raw.json',
-    '--platform',
-    platform,
-    ...(archive ? ['--input', '/input/image.tar'] : ['--image-src', 'remote', image]),
+    ...scannerCliArguments({ platform, image, archive }),
   ];
 }
 
@@ -225,8 +236,31 @@ async function scan(target, output, cache) {
     assert.ok((await fs.stat(target.archive)).isFile(), 'Input must be a regular docker-save archive');
     archiveSha256 = await hashArchive(target.archive);
   }
+  let nativeScanner;
   try {
-    command(scannerArguments({ ...target, output, cache, owner }), { stdio: 'inherit' });
+    if (target.archive && process.platform === 'win32') {
+      const native = await ensureWindowsScanner(root);
+      nativeScanner = native.evidence;
+      execFileSync(
+        native.executable,
+        scannerCliArguments({
+          ...target,
+          layout: {
+            config: path.join(output, 'config/trivy.yaml'),
+            ignore: path.join(output, 'config/empty.ignore'),
+            cache,
+            report: path.join(output, 'trivy.raw.json'),
+            archive: target.archive,
+          },
+        }),
+        {
+          stdio: 'inherit',
+          timeout: 720000,
+          windowsHide: true,
+          env: nativeScannerEnvironment(path.join(output, 'scratch')),
+        },
+      );
+    } else command(scannerArguments({ ...target, output, cache, owner }), { stdio: 'inherit' });
   } finally {
     // A timed-out Docker client must not strand its scanner. Only our exact
     // cidfile + ownership label authorizes removal; never discover by prefix.
@@ -261,7 +295,7 @@ async function scan(target, output, cache) {
       {
         formatVersion: 1,
         scannedAt: new Date().toISOString(),
-        scannerImage,
+        ...(nativeScanner ? { localDiagnosticOnly: true, nativeScanner } : { scannerImage }),
         ...(archiveSha256 ? { archiveSha256 } : { image: target.image }),
         ...result,
       },
@@ -284,7 +318,7 @@ async function hashArchive(file) {
 async function main() {
   const { values } = parseArgs({
     options: Object.fromEntries(
-      ['manifest', 'service', 'source-sha', 'image', 'archive', 'platform', 'output', 'cache'].map((key) => [
+      ['service', 'source-sha', 'image', 'archive', 'platform', 'output', 'cache'].map((key) => [
         key,
         { type: 'string' },
       ]),
@@ -297,21 +331,14 @@ async function main() {
   const cache = path.resolve(values.cache ?? path.join(root, 'artifacts/container-security-cache'));
   let targets;
   let component;
-  if (values.manifest) {
-    assert.ok(!values.image && !values.archive && !values.platform, 'Manifest mode determines image and platforms');
-    targets = candidateScanTargets(
-      JSON.parse(await fs.readFile(values.manifest, 'utf8')),
-      values.service,
-      values['source-sha'] ?? process.env.GITHUB_SHA,
-    );
-  } else if (values.service) {
+  if (values.service) {
     assert.ok(values.image && !values.archive && !values.platform, 'Component mode determines all image platforms');
     const sourceSha = values['source-sha'] ?? process.env.GITHUB_SHA;
     assert.match(sourceSha ?? '', /^[a-f0-9]{40}$/, 'Expected source SHA is required');
     targets = componentScanTargets(values.image, values.service);
     component = { formatVersion: 1, service: values.service, sourceSha, image: values.image, scannerImage };
   } else {
-    assert.ok(!values['source-sha'], 'Source SHA requires manifest or component mode');
+    assert.ok(!values['source-sha'], 'Source SHA requires component mode');
     targets = [
       { image: values.image, archive: values.archive && path.resolve(values.archive), platform: values.platform },
     ];

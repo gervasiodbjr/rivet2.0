@@ -127,6 +127,10 @@ async function selectQuestionType(editor: FrameLocator, questionType: 'Noul' | '
   await expect(option).toHaveAttribute('aria-pressed', 'true');
 }
 
+function modelField(node: Locator) {
+  return node.locator('.llm-node-body-field').filter({ hasText: /^Model:/ });
+}
+
 async function selectDecisionModel(editor: FrameLocator, label: string) {
   const selector = editor.getByRole('combobox', { name: 'Model', exact: true });
   await selector.fill(label);
@@ -371,7 +375,7 @@ test('Decision AI Profile copy/paste preserves provider configuration and create
   await provider.fill('Liquid AI');
   await provider.press('Enter');
   await selectDecisionModel(editor, 'd1');
-  await expect(first).toContainText('Model: d1');
+  await expect(modelField(first)).toHaveText('Model: d1');
   await page.keyboard.press('Escape');
   await first.locator('.node-title').click();
   await page.keyboard.press('ControlOrMeta+c');
@@ -382,7 +386,7 @@ test('Decision AI Profile copy/paste preserves provider configuration and create
   expect(new Set(ids).size).toBe(2);
   for (const profile of await profiles.all()) {
     await expect(profile).toContainText('Provider: Liquid AI');
-    await expect(profile).toContainText('Model: d1');
+    await expect(modelField(profile)).toHaveText('Model: d1');
     await expect(profile).toContainText('Automatic suspension: Disabled');
   }
 });
@@ -697,7 +701,7 @@ test('Decision AI nodes are available from the built-in Decision AI add-node gro
   );
 });
 
-test('Liquid AI selection preserves d1 and supports d1.1 with independent credentials', async ({ page }) => {
+test('Liquid AI selection preserves d1 and supports d1.3-ultra with independent credentials', async ({ page }) => {
   const editor = await openFixture(page);
   const evaluate = editor.locator('.node[data-nodeid="evaluate"]');
   const choice = editor.locator('.node[data-nodeid="choice"]');
@@ -712,7 +716,7 @@ test('Liquid AI selection preserves d1 and supports d1.1 with independent creden
   await expect(model).toHaveValue('jev-latest');
   await selectDecisionModel(editor, 'd1');
   await expect(model).toHaveCount(0);
-  await expect(evaluate).toContainText('Model: d1');
+  await expect(modelField(evaluate)).toHaveText('Model: d1');
   await expect(editor.locator('input[value="liquidApiKey"]')).toBeVisible();
   await expect(editor.locator('input[value="LIQUID_API_KEY"]')).toBeVisible();
   await expect(editor.locator('input[value="TYPESAFE_API_KEY"]')).toHaveCount(0);
@@ -725,28 +729,24 @@ test('Liquid AI selection preserves d1 and supports d1.1 with independent creden
   await provider.fill('Jev');
   await provider.press('Enter');
   await expect(editor.locator('input[value="typesafeApiKey"]')).toBeVisible();
-  await expect(evaluate).toContainText('Model: d1');
   await expect(model).toHaveValue('d1');
   await provider.fill('Liquid AI');
   await provider.press('Enter');
   await expect(programmaticName).toHaveValue('myLiquidKey');
-  await expect(evaluate).toContainText('Model: d1');
-  await expect(
-    editor.getByText('Images belong in shared State, not Question Instructions.', { exact: true }),
-  ).toBeVisible();
-  await selectDecisionModel(editor, 'd1.1');
-  await expect(evaluate).toContainText('Model: d1.1');
+  await expect(modelField(evaluate)).toHaveText('Model: d1');
+  await expect(editor.getByText(/d1\.3-ultra.*\$0\.042/)).toBeVisible();
+  await selectDecisionModel(editor, 'd1.3-ultra');
+  await expect(modelField(evaluate)).toHaveText('Model: d1.3-ultra');
   await editor.getByRole('button', { name: 'Export Decision AI settings to profile node', exact: true }).click();
   const profile = editor.locator('.node').filter({ has: editor.locator('.port-label', { hasText: /^Profile$/ }) });
-  await expect(profile).toHaveCount(1);
   await expect(profile).toContainText('Provider: Liquid AI');
-  await expect(profile).toContainText('Model: d1.1');
+  await expect(modelField(profile)).toHaveText('Model: d1.3-ultra');
   await profile.locator('button.edit-button').dispatchEvent('click');
   await expect(
     editor
       .locator('.row.custom')
       .filter({ has: editor.getByRole('combobox', { name: 'Model', exact: true }) })
-      .getByText('d1.1', { exact: true }),
+      .getByText('d1.3-ultra', { exact: true }),
   ).toBeVisible();
 });
 
@@ -795,8 +795,8 @@ for (const { label, defaultModel, modelLabel, keyName, environmentVariable } of 
   },
   {
     label: 'SubQ',
-    defaultModel: 'subq-snap-1.2',
-    modelLabel: 'Snap 1.2',
+    defaultModel: 'subq-snap-1.3',
+    modelLabel: 'Snap 1.3',
     keyName: 'subqApiKey',
     environmentVariable: 'SUBQ_API_KEY',
   },
@@ -847,44 +847,53 @@ for (const { label, defaultModel, modelLabel, keyName, environmentVariable } of 
       await expect(profile).toContainText('Model: decision-models/baseten-joey-2b-latest');
     }
     await page.keyboard.press('Escape');
-    await editor.getByRole('button', { name: 'Menu', exact: true }).click();
-    await editor.getByRole('menuitem', { name: 'Rivet settings', exact: true }).click();
     const settings = editor.getByTestId('settings-modal');
-    await settings.getByRole('button', { name: 'Decision AI', exact: true }).click();
+    const openCredentials = async () => {
+      await editor.getByRole('button', { name: 'Menu', exact: true }).click();
+      await editor.getByRole('menuitem', { name: 'Rivet settings', exact: true }).click();
+      // The modal slides into place. Activate the button without relying on a moving click target.
+      const decision = settings.getByRole('button', { name: 'Decision AI', exact: true });
+      await decision.press('Enter');
+      await expect(decision).toHaveAttribute('aria-current', 'page');
+    };
+    const close = settings.getByRole('button', { name: 'Close modal', exact: true });
     const key = settings.getByLabel(`${label} API Key`, { exact: true });
+    await openCredentials();
     await expect(key).toHaveAttribute('type', 'password');
     await key.fill('fixture-key');
     await expect(key).toHaveValue('fixture-key');
     await expect(settings.getByLabel(/resource endpoint/)).toHaveCount(0);
-    await settings.getByRole('button', { name: 'Close modal', exact: true }).click();
-    await editor.getByRole('button', { name: 'Menu', exact: true }).click();
-    await editor.getByRole('menuitem', { name: 'Rivet settings', exact: true }).click();
-    await settings.getByRole('button', { name: 'Decision AI', exact: true }).click();
-    await expect(settings.getByLabel(`${label} API Key`, { exact: true })).toHaveValue('fixture-key');
-    await settings.getByRole('button', { name: 'Close modal', exact: true }).click();
+    await close.press('Enter');
+    await expect(settings).toHaveCount(0);
+    await openCredentials();
+    await expect(key).toHaveValue('fixture-key');
+    await close.press('Enter');
   });
 
-test('saved SubQ Snap 1.1 stays deprecated and can switch to Snap 1.2 in run and Profile editors', async ({ page }) => {
+test('saved SubQ Snap 1.2 stays deprecated and can switch to Snap 1.3 in run and Profile editors', async ({ page }) => {
   const editor = await openFixture(
     page,
     fixture
       .replace('\'[evaluate]:jevEvaluate "Jev Evaluate"\'', '\'[evaluate]:classifierEvaluate "Decision AI run"\'')
-      .replace('model: jev-latest', 'provider: subq\n            model: subq-snap-1.1'),
+      .replace('model: jev-latest', 'provider: subq\n            model: subq-snap-1.2'),
   );
   const evaluate = editor.locator('.node[data-nodeid="evaluate"]');
-  await expect(evaluate).toContainText('Model: subq-snap-1.1');
+  await expect(evaluate).toContainText('Model: subq-snap-1.2');
   await evaluate.locator('button.edit-button').dispatchEvent('click');
-  await expect(editor.getByText('Snap 1.1 (deprecated)', { exact: true })).toBeVisible();
+  await expect(editor.getByText('Snap 1.2 (deprecated)', { exact: true })).toBeVisible();
   await expect(editor.locator('.projects-container .project.active')).not.toHaveClass(/\bhas-unsaved-changes\b/);
   await editor.getByRole('button', { name: 'Export Decision AI settings to profile node', exact: true }).click();
   const profile = editor.locator('.node').filter({ has: editor.locator('.port-label', { hasText: /^Profile$/ }) });
-  await expect(profile).toContainText('Model: subq-snap-1.1');
-  await profile.locator('button.edit-button').dispatchEvent('click');
-  await expect(editor.getByText('Snap 1.1 (deprecated)', { exact: true })).toBeVisible();
-  await selectDecisionModel(editor, 'Snap 1.2');
   await expect(profile).toContainText('Model: subq-snap-1.2');
+  await profile.locator('button.edit-button').dispatchEvent('click');
+  await expect(editor.getByText('Snap 1.2 (deprecated)', { exact: true })).toBeVisible();
+  await selectDecisionModel(editor, 'Snap 1.3');
+  await expect(profile).toContainText('Model: subq-snap-1.3');
+  await evaluate.locator('button.edit-button').dispatchEvent('click');
+  await editor.getByRole('button', { name: 'Inline', exact: true }).click();
+  await selectDecisionModel(editor, 'Snap 1.3');
+  await expect(evaluate).toContainText('Model: subq-snap-1.3');
 });
-
 for (const savedModel of ['missing', 'blank']) {
   test(`Decision AI selects an implicit default with ${savedModel} Model in run and Profile menus`, async ({
     page,
@@ -910,7 +919,7 @@ for (const savedModel of ['missing', 'blank']) {
         ['OpenAI', 'gpt-6-luna'],
         ['OpenRouter', 'Microsoft Decision-1 (9b)'],
         ['Perplexity', 'pplx-decider-v1.1 (27b)'],
-        ['SubQ', 'Snap 1.2'],
+        ['SubQ', 'Snap 1.3'],
         ['Baseten', 'Elephant-1 (9b)'],
       ] as const) {
         const provider = editor.getByRole('combobox', { name: 'Provider', exact: true });
@@ -990,9 +999,10 @@ test('Joey model IDs and labels survive saving and reloading run and Profile set
   await provider.press('Enter');
   await selectDecisionModel(editor, 'Joey-1 (2b)');
   await editor.getByRole('button', { name: 'Export Decision AI settings to profile node', exact: true }).click();
-  await page.getByRole('button', { name: 'Save current project', exact: true }).click();
+  const projectMenu = await openProjectContextMenu(page, projectName);
+  await projectMenu.getByRole('button', { name: 'Save current project', exact: true }).click();
   await expect.poll(() => saves).toBe(1);
-  await expect(page.locator('.active-project-save-button')).toHaveCount(0);
+  await expect(editor.locator('.projects-container .project.active')).not.toHaveClass(/\bhas-unsaved-changes\b/);
   const [savedProject] = deserializeProject(savedContents);
   const modelNodes = savedProject.graphs.main!.nodes.filter((node) =>
     ['classifierEvaluate', 'classifierProfile'].includes(node.type),
@@ -1018,6 +1028,7 @@ test('Joey model IDs and labels survive saving and reloading run and Profile set
   await expect(
     editor.locator('.row.custom').filter({ has: model }).getByText('Joey-1 (2b)', { exact: true }),
   ).toBeVisible();
+  expect(saves).toBe(1);
 });
 
 test('Decision AI model selectors preserve custom names and input ports across all providers', async ({ page }) => {
@@ -1039,7 +1050,7 @@ test('Decision AI model selectors preserve custom names and input ports across a
     ['OpenAI', 'gpt-6-luna', ['gpt-6-luna']],
     ['OpenRouter', 'microsoft/microsoft-decision-1', ['Microsoft Decision-1 (9b)']],
     ['Perplexity', 'pplx-decider-v1.1-27b', ['pplx-decider-v1.1 (27b)', 'pplx-decider-v1 (27b)']],
-    ['SubQ', 'subq-snap-1.2', ['Snap 1.2', 'Snap 1.1 (deprecated)']],
+    ['SubQ', 'subq-snap-1.3', ['Snap 1.3', 'Snap latest', 'Snap 1.2 (deprecated)', 'Snap 1.1 (deprecated)']],
     ['Baseten', 'decision-models/baseten-elephant-9b-latest', ['Elephant-1 (9b)', 'Mammoth-1 (27b)', 'Joey-1 (2b)']],
   ] as const) {
     const provider = editor.getByRole('combobox', { name: 'Provider', exact: true });
@@ -1069,7 +1080,7 @@ test('Decision AI model selectors preserve custom names and input ports across a
     await expect(custom).toHaveValue(authored);
     await selectDecisionModel(editor, models[0]);
     await expect(custom).toHaveCount(0);
-    await expect(evaluate).toContainText(`Model: ${defaultModel}`);
+    await expect(modelField(evaluate)).toHaveText(`Model: ${defaultModel}`);
   }
   await selectDecisionModel(editor, 'Custom model…');
   await editor.getByRole('textbox', { name: 'Custom model', exact: true }).fill('custom-profile-model');

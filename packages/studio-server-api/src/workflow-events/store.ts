@@ -16,10 +16,17 @@ import {
   type WorkflowEventRow,
 } from '../../../studio-server-shared/workflow-events-types.js';
 import { z } from 'zod';
-import { checkEventRetention, compileEventQuery, eventTimeSql, EventQueryError, parseEventQuery } from './query.js';
+import {
+  checkEventRange,
+  compileEventQuery,
+  eventTimeSql,
+  EventQueryError,
+  parseEventQueryDefinition,
+} from './query.js';
 import { WORKFLOW_EVENT_READER_LIMIT, WORKFLOW_EVENT_WRITER_LIMIT } from './config.js';
 import { parseWorkflowEventRunCompletion, WorkflowEventCompletionError } from './completion.js';
 import { cursorOutcomeView, decodeOutcomeView, encodeOutcomeView } from './outcome-view.js';
+import { analysisResult, compileAnalysis, parseAnalysis } from './analytics.js';
 
 const metadataSchema = z.strictObject({
   rootRunId: z.string().min(1).max(128),
@@ -114,11 +121,7 @@ export class WorkflowEventStore {
   constructor(
     readonly writePool: Pool,
     readonly readPool: Pool,
-    private readonly retention: number | (() => number),
   ) {}
-  get retentionDays(): number {
-    return typeof this.retention === 'function' ? this.retention() : this.retention;
-  }
   closeAdmission() {
     this.#closed = true;
   }
@@ -171,7 +174,7 @@ export class WorkflowEventStore {
           // until it settles, then check again before starting any follow-up.
           await boundStatement();
           const inserted = await client.query(
-            `INSERT INTO public.workflow_event_run_results(source,root_project_id,root_run_id,result,duration_ms,last_recorded_at,unresolved_operations,unresolved_overflow)
+            `INSERT INTO workflow_event_run_results(source,root_project_id,root_run_id,result,duration_ms,last_recorded_at,unresolved_operations,unresolved_overflow)
              VALUES ${tuples.join(',')} ON CONFLICT(source,root_project_id,root_run_id) DO NOTHING RETURNING root_run_id`,
             parameters,
           );
@@ -184,7 +187,7 @@ export class WorkflowEventStore {
               result: string;
               duration_ms: number | null;
             }>(
-              `SELECT source,root_project_id,root_run_id,result,duration_ms FROM public.workflow_event_run_results
+              `SELECT source,root_project_id,root_run_id,result,duration_ms FROM workflow_event_run_results
                WHERE (source,root_project_id,root_run_id) IN (
                  SELECT source,project,run FROM jsonb_to_recordset($1::jsonb) AS ids(source text,project text,run text))`,
               [
@@ -265,7 +268,7 @@ export class WorkflowEventStore {
               event.payload,
             ];
             const result = await client.query<{ eventId: string; recordedAt: string }>(
-              `INSERT INTO public.workflow_events(event_id,event_name,operation_id,source,project_id,root_project_id,metadata,payload) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb) ON CONFLICT(operation_id) DO NOTHING RETURNING event_id AS "eventId",${eventTimeSql} AS "recordedAt"`,
+              `INSERT INTO workflow_events(event_id,event_name,operation_id,source,project_id,root_project_id,metadata,payload) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb) ON CONFLICT(operation_id) DO NOTHING RETURNING event_id AS "eventId",${eventTimeSql} AS "recordedAt"`,
               values,
             );
             let receipt = result.rows[0];
@@ -273,7 +276,7 @@ export class WorkflowEventStore {
               duplicate = true;
               await boundStatement();
               const original = await client.query<{ eventId: string; recordedAt: string; matches: boolean }>(
-                `SELECT event_id AS "eventId",${eventTimeSql} AS "recordedAt",(event_name=$2 AND source=$3 AND metadata=$4::jsonb AND payload=$5::jsonb) AS matches FROM public.workflow_events WHERE operation_id=$1`,
+                `SELECT event_id AS "eventId",${eventTimeSql} AS "recordedAt",(event_name=$2 AND source=$3 AND metadata=$4::jsonb AND payload=$5::jsonb) AS matches FROM workflow_events WHERE operation_id=$1`,
                 [op, event.eventName, source, metadata, event.payload],
               );
               const prior = original.rows[0];
@@ -329,39 +332,39 @@ export class WorkflowEventStore {
       }
     });
   }
-  #readAccess(
-    initialDays: number,
-    validateRange: (days: number) => void,
-    signal?: AbortSignal,
-    verifyAvailable?: () => void,
-  ) {
+  #readAccess(signal?: AbortSignal, verifyAvailable?: () => void) {
     return () => {
       this.#available();
       signal?.throwIfAborted();
       verifyAvailable?.();
-      const days = this.retentionDays;
-      if (days < initialDays) validateRange(days);
     };
+  }
+  async analyze(input: unknown, signal?: AbortSignal, verifyAvailable?: () => void) {
+    const query = compileAnalysis(parseAnalysis(input));
+    const check = this.#readAccess(signal, verifyAvailable);
+    return this.#read(signal, async (client) => {
+      check();
+      const { rows } = await client.query(query.text, query.values);
+      check();
+      return analysisResult(rows[0]);
+    });
   }
   async combine(input: unknown, signal?: AbortSignal, verifyAvailable?: () => void) {
     const deadline = performance.now() + 5000;
-    const { parseCombine, checkCombineRange } = await import('./combine-definition.js');
+    const { parseCombine } = await import('./combine-definition.js');
     const { readCombine } = await import('./combine-read.js');
-    const days = this.retentionDays;
-    const q = parseCombine(input, days);
-    const check = this.#readAccess(days, (current) => checkCombineRange(q, current), signal, verifyAvailable);
+    const q = parseCombine(input);
+    const check = this.#readAccess(signal, verifyAvailable);
     return this.#read(signal, (client) => readCombine(client, q, deadline, check));
   }
   async combineFields(input: unknown, signal?: AbortSignal, verifyAvailable?: () => void) {
-    const { scopeSchema, checkCombineRange } = await import('./combine-definition.js');
+    const { scopeSchema } = await import('./combine-definition.js');
     const { candidateProbe } = await import('./combine-read.js');
     const parsed = scopeSchema.safeParse(input);
     if (!parsed.success) throw new EventQueryError('Choose a source and a date range for field discovery.');
     const q = parsed.data;
-    const days = this.retentionDays;
-    const validateRange = (current: number) => checkCombineRange(q, current);
-    validateRange(days);
-    const check = this.#readAccess(days, validateRange, signal, verifyAvailable);
+    checkEventRange(q);
+    const check = this.#readAccess(signal, verifyAvailable);
     const probe = candidateProbe(q.selector, q.from, q.to, 33);
     let predicate = '';
     if (q.selector.kind === 'node') {
@@ -378,7 +381,7 @@ export class WorkflowEventStore {
         `WITH ids AS MATERIALIZED (SELECT ARRAY(${probe.text}) AS picked)
         SELECT found.*,cardinality(picked)>32 AS more FROM ids LEFT JOIN LATERAL
         (SELECT e.event_name AS "eventName",e.payload AS data FROM unnest(picked[1:32]) hit(id)
-        CROSS JOIN LATERAL (SELECT event_name,metadata,payload FROM public.workflow_events WHERE event_id=hit.id LIMIT 1) e ${predicate}) found ON true`,
+        CROSS JOIN LATERAL (SELECT event_name,metadata,payload FROM workflow_events WHERE event_id=hit.id LIMIT 1) e ${predicate}) found ON true`,
         probe.values,
       );
       check();
@@ -391,9 +394,8 @@ export class WorkflowEventStore {
     });
   }
   async query(input: unknown, signal?: AbortSignal, verifyAvailable?: () => void): Promise<WorkflowEventQueryResult> {
-    const days = this.retentionDays;
-    const q = parseEventQuery(input, days);
-    const check = this.#readAccess(days, (current) => checkEventRetention(q, current), signal, verifyAvailable);
+    const q = parseEventQueryDefinition(input);
+    const check = this.#readAccess(signal, verifyAvailable);
     const result = await this.#read(signal, async (client) => {
       check();
       let transaction = false;

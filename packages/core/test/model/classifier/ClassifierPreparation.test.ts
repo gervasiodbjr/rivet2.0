@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ClassifierQuestionNodeImpl, type InternalProcessContext } from '../../../src/index.js';
 import { assertClassifierJson } from '../../../src/model/classifier/json.js';
+import { CLASSIFIER_LIMITS } from '../../../src/model/classifier/limits.js';
 
 test('Question JSON validation returns the same UTF-8 budget it enforces', () => {
   const value = { text: 'Unicode \u4e16\u754c, quotes " and newline\n', nested: [true, null, 12.5] };
@@ -43,15 +44,44 @@ test('Question preparation shares one expanded-work budget across active inputs 
     useNoulFalseCriteriaInput: true,
   });
   const entry = (size: number) => ({ type: 'object' as const, value: { items: Array(size).fill(false) } });
-  await assert.rejects(
-    impl.process({ instructions: entry(60_000), criteriaTrue: entry(60_000), criteriaFalse: entry(1) }, context),
-    /too many expanded values/,
-  );
-  const inputs = { instructions: entry(20_000), criteriaTrue: entry(20_000), criteriaFalse: entry(20_000) };
+  const inputs = { instructions: entry(30_000), criteriaTrue: entry(30_000), criteriaFalse: entry(1) };
   const first = await impl.process(inputs, context);
+  await assert.rejects(impl.process({ ...inputs, criteriaFalse: entry(30_000) }, context), /too many expanded values/);
   const second = await impl.process(inputs, context);
   assert.deepEqual(second, first);
-  assert.equal((first.question!.value as any).instructions.items.length, 20_000);
+  assert.equal((first.question!.value as any).instructions.items.length, 30_000);
+});
+
+test('Question message normalization retains discarded metadata in the cumulative preparation budget', async () => {
+  const { impl, context } = fixture({ useInstructionsInput: true, useCriteriaInput: true });
+  const inputs = {
+    instructions: {
+      type: 'chat-message' as const,
+      value: { type: 'user' as const, message: 'caption', metadata: Array(60_000).fill(false) },
+    },
+    criteria: { type: 'object' as const, value: { true: Array(45_000).fill('criterion'), false: 'no' } },
+  };
+  await assert.rejects(impl.process(inputs, context), /too many expanded values/);
+  const valid = await impl.process(
+    { ...inputs, instructions: { ...inputs.instructions, value: { ...inputs.instructions.value, metadata: [] } } },
+    context,
+  );
+  assert.equal((valid.question!.value as any).instructionsMessages[0].parts[0].text, 'caption');
+});
+
+test('Discarded message metadata still shares the Question byte limit with criteria', async () => {
+  const { impl, context } = fixture({ useInstructionsInput: true, useCriteriaInput: true });
+  const text = 'x'.repeat(CLASSIFIER_LIMITS.requestBytes / 2);
+  await assert.rejects(
+    impl.process(
+      {
+        instructions: { type: 'chat-message', value: { type: 'user', message: 'caption', metadata: text } },
+        criteria: { type: 'object', value: { true: text, false: 'no' } },
+      },
+      context,
+    ),
+    /resource limit/,
+  );
 });
 
 test('Question cancellation prevents interpolation and stops after a global resolver aborts', async () => {
@@ -78,7 +108,7 @@ test('Impossible Score and Choice cardinalities fail before resolving instructio
   let calls = 0;
   for (const data of [
     { questionType: 'score' as const, scoreCriteria: undefined, levels: Array(11).fill('{{@globals.a}}') },
-    { questionType: 'choice' as const, options: Array(256).fill({ key: 'a', value: '{{@globals.a}}' }) },
+    { questionType: 'choice' as const, options: Array(2501).fill({ key: 'a', value: '{{@globals.a}}' }) },
   ]) {
     const { impl, context } = fixture(
       { ...data, instructions: '{{@globals.a}}' },
@@ -92,6 +122,24 @@ test('Impossible Score and Choice cardinalities fail before resolving instructio
     await assert.rejects(impl.process({}, context), /require 2 to/);
   }
   assert.equal(calls, 0);
+});
+
+void test('Choice construction accepts 2500 authored or input options and bounds input cardinality', async () => {
+  const criteria = Object.fromEntries(Array.from({ length: 2500 }, (_, i) => [`option${i}`, null]));
+  for (const useCriteriaInput of [false, true]) {
+    const { impl, context } = fixture({
+      questionType: 'choice',
+      useCriteriaInput,
+      options: Object.keys(criteria).map((key) => ({ key, value: '' })),
+    });
+    const built = await impl.process({ criteria: { type: 'object', value: criteria } }, context);
+    assert.equal(Object.keys((built.question!.value as { criteria: object }).criteria).length, 2500);
+    if (useCriteriaInput)
+      await assert.rejects(
+        impl.process({ criteria: { type: 'object', value: { ...criteria, overflow: null } } }, context),
+        /2 to 2500/,
+      );
+  }
 });
 
 test('Question JSON depth is bounded before JSON.parse allocation, including interpolated JSON', async () => {

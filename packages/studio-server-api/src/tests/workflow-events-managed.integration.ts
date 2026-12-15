@@ -34,6 +34,7 @@ import {
   verifyManagedWorkflowSchema,
 } from '../routes/workflows/managed/schema-migrations.js';
 import { createWorkflowEventRetention } from '../workflow-events/retention.js';
+import { workflowEventReaderConfig } from '../workflow-events/config.js';
 import { allocateDistinctTestPorts, listenTestServer } from './helpers/http-server-harness.js';
 import { RunServices } from '../hosted-execution/run-services.js';
 import { childRuntimeServices } from '../hosted-execution/child-services.js';
@@ -49,13 +50,10 @@ import {
   initializeAppSettingsRepositories,
 } from '../app-settings/settings-repository.js';
 import { PostgresAppSettingsBackend } from '../app-settings/managed-settings-store.js';
-import {
-  workflowEventSettingsRepository,
-  writeWorkflowEventSettings,
-  readLiveWorkflowEventSettings,
-} from '../workflow-events/settings.js';
+import { workflowEventSettingsRepository, writeWorkflowEventSettings } from '../workflow-events/settings.js';
 import { createServerWorkflowEventService, disposeWorkflowEvents } from '../workflow-events/runtime.js';
 import { verifyCombine } from './helpers/workflow-event-combine.js';
+import { verifyAnalytics } from './helpers/workflow-event-analytics.js';
 import { appSettingsRouter, createCombineSettingsRouter } from '../routes/app-settings.js';
 
 const docker = (...args: string[]) =>
@@ -141,13 +139,7 @@ try {
   const config = { connectionString: `postgresql://postgres@127.0.0.1:${port}/events`, connectionTimeoutMillis: 1000 };
   admin = new Pool({ ...config, max: 2 });
   writer = new Pool({ ...config, max: 4, statement_timeout: 2000, query_timeout: 2500 });
-  reader = new Pool({
-    ...config,
-    max: 1,
-    statement_timeout: 5000,
-    query_timeout: 6000,
-    options: '-c default_transaction_read_only=on -c work_mem=4096',
-  });
+  reader = new Pool(workflowEventReaderConfig({ ...config, max: 1 }));
   for (const pool of [admin, writer, reader]) pool.on('error', () => {});
   const readyBy = Date.now() + 45000;
   for (;;) {
@@ -163,8 +155,9 @@ try {
   await verifyManagedWorkflowSchema(admin);
   await verifyRunOutcomeMigration(admin);
   assert.deepEqual((await migrateManagedWorkflowSchema(admin)).appliedVersions, []);
-  const store = new WorkflowEventStore(writer, reader, () => readLiveWorkflowEventSettings().retentionDays);
+  const store = new WorkflowEventStore(writer, reader);
   await verifyCombine(admin, store);
+  await verifyAnalytics(admin, store);
   await verifyWorkflowEventRunOutcomes(admin, store);
   const receipts = await Promise.all(
     Array.from({ length: 20 }, () => store.append(event('duplicate', { n: 1 }), 'test')),
@@ -188,7 +181,7 @@ try {
       };
     },
   } as unknown as Pool;
-  const lost = await new WorkflowEventStore(lostWriter, reader, 30).append(event('lost'), 'test');
+  const lost = await new WorkflowEventStore(lostWriter, reader).append(event('lost'), 'test');
   assert.equal(lost.error?.outcome, 'unknown');
   assert.equal((await store.append(event('lost'), 'test')).error, null);
 
@@ -373,9 +366,26 @@ try {
   assert.equal(capabilities.canRecord, false);
   assert.equal(capabilities.canCombine, true);
   assert.equal(capabilities.retentionDays, 7);
-  await assert.rejects(
-    store.query({ ...range(), from: new Date(Date.now() - 8 * 86400000).toISOString() }),
-    /retention/,
+  // Retention controls deletion, not query eligibility, even after a live settings change.
+  assert.equal(
+    (
+      await store.query({
+        ...range(),
+        eventName: 'workflow_event',
+        from: new Date(Date.now() - 8 * 86400000).toISOString(),
+      })
+    ).rows.length,
+    beforeDisable,
+  );
+  assert.deepEqual(
+    (
+      await store.query({
+        ...range(),
+        from: new Date(Date.now() + 2 * 86400000).toISOString(),
+        to: new Date(Date.now() + 3 * 86400000).toISOString(),
+      })
+    ).rows,
+    [],
   );
   const blocked = await createServerWorkflowEventService('test').sink.append(
     'workflow_event',
@@ -520,7 +530,7 @@ try {
       await lock.query('ROLLBACK');
       lock.release();
     }
-    const lostStore = new WorkflowEventStore(lostWriter, reader, 30);
+    const lostStore = new WorkflowEventStore(lostWriter, reader);
     await checkNonfatalWrite('lost-acknowledgement', (e, ms) => lostStore.append(e, 'failure-test', {}, ms), 'unknown');
     await checkNonfatalWrite(
       'unexpected-transport-failure',
@@ -563,6 +573,10 @@ try {
   );
   if (process.argv.includes('--browser')) {
     await admin.query(`INSERT INTO workflow_events(event_id,recorded_at,event_name,operation_id,source,project_id,root_project_id,metadata,payload)
+      SELECT gen_random_uuid(),statement_timestamp()-interval '5 minutes'+s*interval '1 second','continuation',gen_random_uuid()::text,'published-endpoint','game','game','{}',
+        jsonb_build_object('story',jsonb_build_object('id','A'),'thread',jsonb_build_object('id',id,'currentScene',scene))
+      FROM (VALUES (1,0,1),(1,10,3),(1,30,2),(2,3,1),(2,63,5)) turns(id,s,scene)`);
+    await admin.query(`INSERT INTO workflow_events(event_id,recorded_at,event_name,operation_id,source,project_id,root_project_id,metadata,payload)
       SELECT gen_random_uuid(),statement_timestamp()-interval '5 minutes'+n*interval '1 microsecond',alias,gen_random_uuid()::text,'browser-combine','browser','browser',
         jsonb_build_object('rootRunId',alias||n),CASE WHEN alias='combine_left'
           THEN jsonb_build_object('order_id',n::text,'flag',CASE WHEN n%2=0 THEN 'false'::jsonb ELSE '"false"'::jsonb END)
@@ -572,7 +586,13 @@ try {
       const root = path.resolve('../..');
       const child = spawn(
         process.execPath,
-        [path.join(root, '.yarn/releases/yarn-4.17.1.cjs'), 'studio-server:ui:observe', 'workflow-events.spec.ts'],
+        [
+          path.join(root, '.yarn/releases/yarn-4.17.1.cjs'),
+          'studio-server:ui:observe',
+          'workflow-events.spec.ts',
+          '--grep',
+          '@managed-workflow-events',
+        ],
         {
           cwd: root,
           stdio: 'inherit',
@@ -620,6 +640,38 @@ try {
     { enabled: false, retentionDays: 7 },
     workflowEventSettingsRepository.readSync().revision,
   );
+  // The installation holding the lease may only clean its own event tables.
+  await admin.query(`CREATE SCHEMA isolated;
+    CREATE TABLE isolated.workflow_events (LIKE workflow_events INCLUDING ALL);
+    CREATE TABLE isolated.workflow_event_run_results (LIKE workflow_event_run_results INCLUDING ALL)`);
+  const url = new URL(config.connectionString);
+  url.searchParams.set('options', '-c search_path=isolated -c work_mem=8192');
+  const isolatedConfig = { ...config, max: 1, connectionString: url.href };
+  const isolated = new Pool(isolatedConfig);
+  const isolatedReader = new Pool(workflowEventReaderConfig(isolatedConfig));
+  try {
+    const scoped = new WorkflowEventStore(isolated, isolatedReader);
+    const settings = await isolatedReader.query(`SELECT current_schema() AS schema,
+      current_setting('transaction_read_only') AS readonly, current_setting('work_mem') AS memory`);
+    assert.deepEqual(settings.rows, [{ schema: 'isolated', readonly: 'on', memory: '4MB' }]);
+    const receipt = await scoped.append(event('isolated'), 'test');
+    assert.equal(receipt.error, null);
+    const events = await scoped.query({ ...range(), includeRunMetadata: true });
+    assert.deepEqual(
+      events.rows.map((row) => row.eventId),
+      [receipt.eventId],
+    );
+    const aged = await isolated.query("UPDATE workflow_events SET recorded_at=now()-interval '31 days'");
+    assert.equal(aged.rowCount, 1);
+    await createWorkflowEventRetention(isolated)(lease);
+    assert.equal((await isolated.query('SELECT 1 FROM workflow_events')).rowCount, 0);
+    assert.equal(
+      (await admin.query("SELECT count(*)::int AS n FROM workflow_events WHERE event_name='old'")).rows[0].n,
+      10001,
+    );
+  } finally {
+    await Promise.all([isolated.end(), isolatedReader.end()]);
+  }
   await assert.rejects(
     retention({
       assertCurrent: async () => {
@@ -632,11 +684,7 @@ try {
     (await admin.query("SELECT count(*)::int AS n FROM workflow_events WHERE event_name='old'")).rows[0].n,
     10001,
   );
-  await retention({
-    assertCurrent: async (client: Pool) => {
-      await client.query('SELECT 1');
-    },
-  } as never);
+  await retention(lease);
   assert.equal(
     (await admin.query("SELECT count(*)::int AS n FROM workflow_events WHERE event_name='old'")).rows[0].n,
     1,

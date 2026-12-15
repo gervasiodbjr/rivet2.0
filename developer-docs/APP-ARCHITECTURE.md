@@ -622,6 +622,8 @@ Current structure:
 - mouse pan/zoom/selection-box/context-menu handlers live in [`packages/app/src/components/nodeCanvas/useNodeCanvasInteractions.ts`](../packages/app/src/components/nodeCanvas/useNodeCanvasInteractions.ts). Shift-drag selection boxes snapshot the selected node ids when each box starts and union that base with the nodes currently inside the box, so users can Shift-drag several separate groups into one selection while still shrinking the active box without keeping nodes that only belonged to that box.
 - node-drag decision rules live in [`packages/app/src/components/nodeCanvas/nodeDragInteraction.ts`](../packages/app/src/components/nodeCanvas/nodeDragInteraction.ts): selected-node drag cohorts, Comment-node Ctrl/Cmd enclosed-node expansion, Alt duplicate mode, Shift axis locks, duplicate preview node identity, and drag-overlay wire source visibility. [`packages/app/src/hooks/useDraggingNode.ts`](../packages/app/src/hooks/useDraggingNode.ts) owns only the React drag session, command dispatch, and state refs around those rules.
 - canvas styling lives in [`packages/app/src/components/nodeCanvas/nodeCanvasStyles.ts`](../packages/app/src/components/nodeCanvas/nodeCanvasStyles.ts)
+- Holding the physical **B** key temporarily reveals all Databus channels through the same highlight/wire path as pointer hover. [`useDataBusConnectionPreview.ts`](../packages/app/src/hooks/useDataBusConnectionPreview.ts) uses `KeyboardEvent.code === 'KeyB'` so the active keyboard layout does not affect it. Key release, window blur, hidden documents, text-entry focus and blocked canvas shortcuts clear the preview; typing and command/Alt combinations do not activate it. It reuses the shared editor input guard for host locks, modal admission and editable targets (including shadow DOM). Key releases are captured before child controls can consume them. Pointer hover remains independent and resumes on release. The browser regression lives in `data-bus-order.spec.ts`.
+- Comment cards and their entire markdown bodies pass pointer events through to the canvas (or content underneath). Right-clicking body text or empty space opens the standard canvas node palette, and dragging the body pans the canvas. Only the header and resize handles receive pointer events: the header retains node selection, dragging, editing, and the Comment context menu. Keep this hit-testing policy in [`packages/app/src/components/nodeStyles.ts`](../packages/app/src/components/nodeStyles.ts), rather than special-casing context-menu dispatch. [`comment-node-interaction.spec.ts`](../packages/studio-server-web/playwright-observe/comment-node-interaction.spec.ts) verifies it with real mouse input, including nested markdown, header actions, panning, and resizing.
 
 Current wheel-zoom behavior stays on that same interaction path:
 
@@ -717,9 +719,7 @@ exceptions retain their original failure semantics.
 Whole-graph/related-graph history follows the same rule. Move and width-only
 commands need no library capture; resize currently restores whole nodes and does.
 Cut requires a successful exact capture, and delayed confirmation must still
-match its nodes, owning workspace and clipboard. See the
-[library integrity plan](studio-server/node-library-integrity-fix-plan.md) for
-the save policy and qualification evidence.
+match its nodes, owning workspace and clipboard. See the [library save policy](studio-server/development.md#library-history-and-save-integrity).
 
 Standard canvas edits are now expected to be command-backed rather than direct graph mutations.
 
@@ -1580,7 +1580,7 @@ hosted, desktop and external debugger connections retain readiness on open.
 Invalid or missing acknowledgements fail closed without adopting another run.
 Failed reconnects preserve the bounded backoff; only transport success or an
 explicit session replacement resets it.
-The [editor executor recovery contract](studio-server/editor-executor-recovery-plan.md)
+The [hosted editor](studio-server/architecture.md#hosted-editor-executor-recovery)
 uses negotiated session v2 to separate reliable request outcomes from bounded
 diagnostic history. Live/replay delivery is paced; lost diagnostics mark the run
 partial while its result remains recoverable. Dataset replies are deduplicated,

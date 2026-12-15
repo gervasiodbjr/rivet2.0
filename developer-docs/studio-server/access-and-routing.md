@@ -28,40 +28,12 @@ envelopes without an extra HTTP tree notification; restoration and publication
 notify the existing tree owner after a successful command. Storage adapters keep
 their independent invalidations and commit safeguards.
 
-On a single VM, the optional Compose TLS listener terminates public HTTPS and
-forwards public HTTPS or private-host HTTP over loopback to this same nginx
-gate. It overwrites forwarded host, protocol, client IP, and Rivet trust
-headers before the inner gate signs API requests. The private hostname still
-requires a network/firewall restriction; the hostname alone is not a trust
-boundary. The Kubernetes production chart defaults to no in-chart proxy or
-Ingress (`gateway.mode: external`); DevOps owns the replacement route and auth
-boundary. The disposable local/release-gate overlays explicitly use the old
-`gateway.mode: embedded` proxy. See [Kubernetes external gateway contract](./kubernetes.md#external-gateway-contract)
-before exposing the cluster Services publicly.
-
-### Future work: enforce private-host isolation on a single VM
-
-The VM Compose proxy currently publishes HTTP on all host interfaces and uses
-the request's `Host` header to select either the public redirect or the
-private-host HTTP site. A caller who can reach the VM's origin port 80 can
-choose the private hostname in that header; private DNS alone does not restrict
-access. Whether this is externally reachable depends on the VM's actual
-network/firewall rules and has not been established by the local or
-Cloudflare-routed health checks. This is not, by itself, a bypass of Rivet's
-existing UI or endpoint authentication, and the inner proxy still rejects
-`/internal/` routes. The previous host-level nginx setup had the same
-host-header boundary.
-
-Before relying on the VM private hostname as internal-only, design and enforce
-an actual network boundary: for example, a private-interface listener or a
-source-address allowlist on the private server block. A port-only firewall rule
-cannot distinguish the two sites when public HTTP redirects and private HTTP
-share the same origin address and port. Preserve public HTTP-to-HTTPS redirects,
-public HTTPS, existing auth, and trusted-header handling. Verify from outside
-the trusted network that a forged private `Host` header is denied, while a
-trusted internal client still works; cover IPv4 and IPv6 and add a behavioral
-VM proxy regression test. This isolation change is deferred; current
-deployments must not treat the private hostname itself as access control.
+Hosted production and disposable staging use an embedded proxy. A cluster
+with an external gateway needs the [same access checks](kubernetes.md#external-gateway-contract).
+Forward the trusted origin and client identity only after validating them at
+the boundary. Private DNS and a Host header alone cannot restrict access to
+an internal site. Enforce the boundary on the listener or network and test it
+from both outside and inside the trusted network.
 
 The current runtime split keeps:
 
@@ -90,6 +62,7 @@ The Docker dev and production stacks expose these route families through nginx:
 | `POST /__rivet_auth` and `/__rivet_auth/oauth/*`                       | control-plane `api` (`/ui-auth`) | Server UI key/OAuth exchange                                                                          |
 | `/api/*`                                                               | control-plane `api`              | Wrapper API surface                                                                                   |
 | `${RIVET_PUBLISHED_WORKFLOWS_BASE_PATH:-/workflows}/:endpointName`     | execution-plane `api`            | Execute frozen published workflow snapshot                                                            |
+| `${RIVET_PUBLISHED_WORKFLOWS_BASE_PATH:-/workflows}/-/release-echo`    | execution-plane `api`            | Run the [built-in release check](release.md#production-execution-smoke)                               |
 | `${RIVET_PUBLISHED_APPS_BASE_PATH:-/apps}/:slug`                       | execution-plane `api`            | Serve one published declarative Rivet web app from its frozen project snapshot                        |
 | `${RIVET_PUBLISHED_APPS_BASE_PATH:-/apps}/:slug/actions/ws`            | execution-plane `api`            | Resumable WebSocket transport for published web-app graph actions                                     |
 | `${RIVET_LATEST_WORKFLOWS_BASE_PATH:-/workflows-latest}/:endpointName` | control-plane `api`              | Execute the latest live draft for a still-published workflow, keyed by the current draft endpoint     |
@@ -103,12 +76,10 @@ The nginx configs keep a `100 MiB` server-wide body limit for API/editor payload
 
 ### HTTP body admission and parsing
 
-Legacy backup restore is a separate streaming route with a 10 GiB archive cap,
-including both VM edge listeners. The internal UI-auth subrequest disables its
-own body-size check because it inherits the parent's Content-Length but forwards
-no body. It remains `internal`, with request-body forwarding off and upstream
-Content-Length cleared. Never raise general public limits or bypass authentication
-to work around large restore uploads.
+The internal UI-auth subrequest disables its own body-size check because it
+inherits the parent's Content-Length but forwards no body. It stays internal
+with upstream Content-Length cleared. The VM edge applies its standard body
+limit to all API paths.
 
 The API does not install a catch-all body parser. Each body-consuming route owns its parser and places authentication or request preflight before it:
 
@@ -119,7 +90,7 @@ The API does not install a catch-all body parser. Each body-consuming route owns
 
 The process limits decoded JSON and URL-encoded reception to four simultaneous parsers and `1 GiB` of aggregate body reservations. A known uncompressed `Content-Length` reserves only that many bytes; unknown-length or compressed requests reserve the route's full decoded allowance because they can inflate during parsing. After successful parsing and temporary-buffer cleanup, the reservation shrinks to the verified decoded byte length. An async handler retains those bytes until its work settles—even when the client disconnects—while releasing the short-lived parser slot. A custom parser that does not report its decoded size retains its conservative reservation. This prevents graph duration or a durable save from becoming an unaccounted body-owner.
 
-When only reader slots are occupied, up to `64` requests per process can wait for at most `1 second`. Uncontended admission stays synchronous. Waiting requests are paused without attaching a body accumulator or decoder, and own neither a reader nor a byte reservation. Admission attempts are FIFO; each grant rechecks byte capacity and deadlines. An insufficient byte budget rejects immediately, including at grant time, so long-running handlers cannot create a separate memory-wait queue. Queue overflow or expiry keeps the existing `503` contract. This queue is independent of **Concurrent runs per execution replica** and does not reserve a workflow execution slot. See the [implementation and validation record](http-body-admission-queue-plan.md).
+When only reader slots are occupied, up to `64` requests per process can wait for at most `1 second`. Uncontended admission stays synchronous. Waiting requests are paused without attaching a body accumulator or decoder, and own neither a reader nor a byte reservation. Admission attempts are FIFO; each grant rechecks byte capacity and deadlines. An insufficient byte budget rejects immediately, including at grant time, so long-running handlers cannot create a separate memory-wait queue. Queue overflow or expiry keeps the existing `503` contract. This queue is independent of **Concurrent runs per execution replica** and does not reserve a workflow execution slot.
 
 The existing body-admission metrics now include `rivet_http_body_admission_queued_requests`, `rivet_http_body_admission_queue_limit`, and `rivet_http_body_admission_wait_seconds` (outcome: `admitted`, `capacity_exceeded`, `wait_expired`, `receive_timeout`, or `cancelled`). The rejection counter increases only when a request is actually rejected; an absorbed burst is not a rejection.
 
@@ -139,6 +110,7 @@ This is the ownership boundary to preserve when adding a body-consuming route. D
 | `/api/workflows/local-editor-recordings`                                                                                                             | JSON                       | Trusted proxy/operator authentication at `/api`                                         | `48 MiB`                                          |
 | `/api/workflows/evaluation-runs` recording submission                                                                                                | JSON                       | Trusted proxy/operator authentication at `/api`                                         | `24 MiB`                                          |
 | Published and latest workflow `POST /:endpointName`                                                                                                  | JSON, including primitives | Published/latest bearer or trusted-client policy                                        | `100 MiB`                                         |
+| Published workflow `POST /-/release-echo`                                                                                                            | JSON object                | Shared bearer key required even for trusted clients                                     | `128 bytes`                                       |
 | `/internal/workflows/:endpointName`                                                                                                                  | JSON, including primitives | Network-isolated internal route; no bearer check                                        | `100 MiB`                                         |
 | Published/latest web-app `/:slug/actions/run`                                                                                                        | JSON object                | Gate/session/origin, project resolution, and project OAuth allowlist; bounded preflight | Saved web-app button-data limit (`1 MiB`–`1 GiB`) |
 | `/ui-auth` and dummy OAuth credential posts                                                                                                          | JSON or URL-encoded form   | Intentionally unauthenticated credential exchange                                       | `64 KiB`                                          |
@@ -165,9 +137,7 @@ Important local-Docker wiring note:
 The opt-in runtime-HA/singleton-control profile routes public proxy health to
 execution and cold-starts proxy configuration from execution's authenticated,
 read-only `/internal/app-settings/proxy-config`. Execution exposes no settings
-writes or developer routes. Replicated/default proxies keep their old health and
-configuration targets for mixed-image bridge compatibility. See the
-[profile and ownership transfer](runtime-ha-singleton-control-plan.md).
+writes or developer routes. Verify both worker and control readiness during [releases](release.md).
 
 All three shipped proxy templates route through named, shared-memory upstream
 groups with background DNS refresh (30-second validity, five-second resolver
@@ -315,20 +285,13 @@ The wrapper API currently exposes these groups behind `/api`:
 - `/api/app-settings/run-recordings`
   - guarded app-settings helper for recording queue depth, per-endpoint history length, and age-retention limits
 - `/api/app-settings/deployment-storage`
-  - guarded app-settings helper for workflow/runtime-library storage mode, filesystem artifact root, managed PostgreSQL settings, and managed object-storage settings; secret values are write-only from the browser
+  - returns deployment-owned PostgreSQL and object storage settings for the read-only Storage tab. The API reports whether secrets are configured and rejects browser updates.
 - `/api/app-settings/workflow-endpoint-auth`
   - guarded app-settings helper for the default-on workflow endpoint bearer-token requirement
 - `/api/app-settings/web-app-auth`
   - guarded app-settings helper behind `Settings` -> `Web apps` auth mode, `Settings` -> `OAuth` provider/session settings, and `Settings` -> `Rivet Server UI access` admin settings
 
-`routes/app-settings.ts` also registers the local-upgrade and VM-migration HTTP
-modules on its existing router. Both require a signed-in operator independently
-of trusted-client bypass; non-GET requests, including HEAD, retain migration
-intent/origin checks. Setup and prepare have explicit setup guards before the
-remaining local prefix guard; the VM prefix guard remains ahead of all routes.
-They share the 16 KiB parser, except local preparation uses 1 MiB. Ordinary
-settings retain their separate 100 MiB parser and do not require migration intent.
-See the [HTTP separation record](app-settings-http-separation-plan.md).
+Use the [offline importer](vm-to-managed-migration.md) to migrate a legacy installation.
 
 Current tree-response note:
 
@@ -415,8 +378,6 @@ fingerprints, secret selection, state checks, origins, allowlists and responses.
 The helpers receive operation inputs and never cache settings or register routes.
 Both production HTTP routers retain the app's request settings snapshot;
 long-lived authorization still leaves that snapshot to check current policy.
-The [extraction record](oauth-mechanics-refactor-plan.md) describes compatibility
-requirements, source/prebuilt checks and the owned browser/provider fixture.
 
 The browser/editor surface is protected by the proxy asking the API whether the current request is allowed. The bootstrap mode is intentionally deployment-owned and comes from `.env` or Kubernetes/Vault-provided env:
 
@@ -436,7 +397,11 @@ Server UI OAuth is a two-step bootstrap:
 4. Register the server UI callback URL with the provider: `https://your-host/__rivet_auth/oauth/callback`.
 5. Change `.env` / deployment env to `RIVET_SERVER_UI_AUTH_MODE=oauth` and recreate the API container or rollout the API pod so the mode env is re-read.
 
-The saved web-app callback URL remains the visitor-web-app callback, usually `${RIVET_PUBLISHED_APPS_BASE_PATH:-/apps}/auth/callback`. It is separate from the server UI callback above. Retired `RIVET_SERVER_UI_OAUTH_*` env values are ignored; the OAuth provider details and server UI admin allowlist live in the active `web-app-auth` settings domain (SQLite for fresh/upgraded local installations, `settings/web-app-auth.json` under `RIVET_APP_DATA_ROOT` for legacy file mode, or encrypted PostgreSQL in managed mode), but the UI shows them in separate `OAuth` and `Rivet Server UI access` tabs.
+The visitor callback usually uses `${RIVET_PUBLISHED_APPS_BASE_PATH:-/apps}/auth/callback`.
+The server UI callback uses the separate path above. The API ignores retired
+`RIVET_SERVER_UI_OAUTH_*` variables. The OAuth provider details and server UI
+admin allowlist share the encrypted `web-app-auth` settings in PostgreSQL.
+The dashboard presents them in the `OAuth` and `Rivet Server UI access` tabs.
 
 Server UI OAuth sessions are fail-closed. Empty admin email lists deny all OAuth users. State cookies and session cookies are bound to the active saved OAuth settings version, so changing provider URL, client credentials, scopes, email claim, admin emails, or session policy invalidates stale sign-ins without needing to rotate `RIVET_KEY`.
 
@@ -458,7 +423,32 @@ web-app OAuth sessions; with Local dummy the next sign-in can use another email.
 
 Rivet web apps are browser surfaces with wrapper-owned route and auth policy. Web-app routes and auth live in `Settings` -> `Web apps`; workflow endpoint route families live in `Settings` -> `Endpoints`.
 
-The `Endpoints` tab's `Routes` section controls the published/latest workflow endpoint URL slugs. The `Web apps` tab's `Routes` section controls the published/latest web-app URL slugs. Both sections update one typed `public-routes` settings domain. Fresh/upgraded single-host mode persists this domain in SQLite; legacy file mode uses `settings/public-routes.json` under `RIVET_APP_DATA_ROOT`, and Kubernetes uses PostgreSQL. Supported Compose and Kubernetes proxies poll the authenticated non-secret API projection; the JSON-file watcher remains a compatibility fallback for custom legacy deployments. The proxy regenerates the nginx public-route include, validates it with `nginx -t`, and reloads nginx, so changing these slugs does not require recreating/restarting the stack. If no saved value exists, deployment env defaults are used for first-run bootstrap: `RIVET_PUBLISHED_WORKFLOWS_BASE_PATH`, `RIVET_LATEST_WORKFLOWS_BASE_PATH`, `RIVET_PUBLISHED_APPS_BASE_PATH`, `RIVET_LATEST_APPS_BASE_PATH`, then the legacy web-app aliases, then `/workflows`, `/workflows-latest`, `/apps`, and `/apps-latest`. A malformed or invalid saved value fails loudly rather than silently switching top-level route families. The saved slugs must be single top-level URL segments, unique across all four route families, and cannot use reserved top-level routes such as `api`, `ws`, `internal`, `ui-auth`, `assets`, `node_modules`, or `__rivet_auth`.
+Both tabs show the dashboard's browser origin (scheme, host and optional port)
+followed by `/` as a read-only prefix for published and latest routes. This
+matches copied links when Rivet is behind a reverse proxy. Only the slug is
+editable and saved, so opening the same server through another address updates
+the prefix without changing route settings.
+
+The four slugs share the `public-routes` settings in PostgreSQL. Each must be
+a unique top-level segment of up to 64 characters. Rivet trims surrounding
+slashes and lowercases the slug. It accepts letters, digits and interior
+hyphens. Reserved paths include `api`, `ws`, `internal`, `ui-auth`, `assets`,
+`node_modules` and `__rivet_auth`.
+
+When a route has no saved value, Rivet uses the corresponding environment
+variable, then any legacy web-app alias, then the default path.
+
+| Route | Environment variable | Default |
+| --- | --- | --- |
+| Published workflows | `RIVET_PUBLISHED_WORKFLOWS_BASE_PATH` | `/workflows` |
+| Latest workflows | `RIVET_LATEST_WORKFLOWS_BASE_PATH` | `/workflows-latest` |
+| Published web apps | `RIVET_PUBLISHED_APPS_BASE_PATH` | `/apps` |
+| Latest web apps | `RIVET_LATEST_APPS_BASE_PATH` | `/apps-latest` |
+
+An invalid saved value causes a configuration error. Compose and Kubernetes
+proxies poll the authenticated API for public routes. After a change the proxy
+regenerates the route include, validates it with `nginx -t` and reloads nginx.
+The stack can keep running during the change.
 
 The `Auth` section controls the API-owned web-app auth mode, not `.env`:
 
@@ -572,7 +562,7 @@ in `execution.ts`, which re-exports the same web-app router instances for existi
 callers. The shared HTTP support module preserves the distinct workflow and
 web-app error contracts; it does not wrap the handlers or add request work.
 The app's dynamic path dispatch, OAuth callback ordering and profile mounts are
-unchanged. See the [HTTP separation record](web-app-http-separation-plan.md).
+unchanged.
 
 Web-app action requests use the same `ManagedCodeRunner`, dataset provider, project path, project-reference loader, and browser request `context.headers` shape as published workflow execution, but the wrapper strips sensitive browser/session headers before graph execution. In particular, `cookie`, `authorization`, `proxy-authorization`, `x-forwarded-authorization`, `x-rivet-proxy-auth`, and `x-rivet-token-free-host` are not exposed to web-app action graphs or the Fetch-style action request. The wrapper does not pass `inputs` for web-app actions; Rivet maps the declarative UI state into graph inputs according to the clicked button's action definition.
 
@@ -594,9 +584,10 @@ Auth follows the persisted `Settings` -> `Web apps` -> `Auth` mode:
 
 ## Workflow execution contract
 
-All three workflow execution handlers are `POST`-only:
+Workflow execution handlers accept only `POST` requests.
 
 - `${RIVET_PUBLISHED_WORKFLOWS_BASE_PATH:-/workflows}/:endpointName`
+- `${RIVET_PUBLISHED_WORKFLOWS_BASE_PATH:-/workflows}/-/release-echo`
 - `${RIVET_LATEST_WORKFLOWS_BASE_PATH:-/workflows-latest}/:endpointName`
 - `/internal/workflows/:endpointName`
 - `/internal/workflows-latest/:endpointName`
@@ -607,7 +598,8 @@ Public route exposure rules:
 - The internal routes have no bearer check because network isolation is their security boundary. The embedded proxy returns 404 for `/internal` and `/internal/*`; an external Kubernetes gateway must do the same. In Kubernetes, ClusterIP means cluster-internal, not restricted to a particular Pod or namespace; apply NetworkPolicy when other cluster workloads must not call these routes. The per-workflow access setting is enforced by both filesystem and managed execution lookups, not by a browser-only switch.
 - Managed public workflow requests re-read the endpoint pointer from PostgreSQL before admission and do not join an older in-flight pointer lookup, so an execution replica cannot keep serving a newly internal-only endpoint while its cross-replica cache notification is in flight. Private routes continue using the cached pointer; immutable revision payloads remain cached on both paths. Requests already admitted before the access update may finish.
 
-- `${RIVET_PUBLISHED_WORKFLOWS_BASE_PATH}` resolves only the actively published endpoint identity
+- `${RIVET_PUBLISHED_WORKFLOWS_BASE_PATH}/:endpointName` resolves only the actively published endpoint identity
+- The separate two-segment `/-/release-echo` route always requires `Authorization: Bearer <RIVET_KEY>`, regardless of endpoint settings or trusted networks. It accepts only `{"input":"smoke-<UUID>"}` and runs a fixed graph without a project lookup.
 - `${RIVET_PUBLISHED_APPS_BASE_PATH}` resolves only actively published web-app slugs and serves their pinned UI graph from the frozen project snapshot/revision
 - `${RIVET_LATEST_WORKFLOWS_BASE_PATH}` resolves the current draft endpoint identity only while the workflow still has active published lineage
 - `${RIVET_LATEST_APPS_BASE_PATH}` resolves only actively published web-app slugs and serves the matching UI graph from the latest saved draft/current server-side project
@@ -650,43 +642,7 @@ that work for rejected requests, while authentication, private/not-found `404`s,
 capacity `429`s and retry guidance are preserved. Preparation and the complete
 background tail retain the permit and shutdown registration. Public managed
 lookups still make one fresh metadata query; this is not a database-admission
-limit. See the [implementation and verification contract](published-endpoint-admission-plan.md).
-
-## Filesystem execution hot path
-
-When `Settings` -> `Storage` uses `Local folders`, the published/latest routes keep a local derived warm path on the API process:
-
-- a startup-warmed endpoint index for published/latest endpoint pointers
-- an authoritative uncached filesystem execution source behind that cache, so degraded requests can still resolve through the real publication rules
-- a lazy materialization cache for raw project and dataset contents plus the parsed `Project` and attached data for the current file signature
-- per-request reconstruction of `NodeDatasetProvider`, while warm hits reuse the cached parsed workflow instead of reparsing YAML every time
-
-Those caches are accelerators only:
-
-- the filesystem tree remains authoritative
-- out-of-band edits are still honored without restart
-- freshness comes from validation against the filesystem rather than from a watcher
-- global validation covers workflow-tree directories and workflow settings sidecars
-- selected published endpoint pointers also validate the live-backed inputs that can change published eligibility without a settings edit
-
-Current filesystem debug-header semantics are:
-
-- `x-workflow-cache=hit`
-  - the warmed endpoint index was still fresh and served the endpoint pointer directly
-- `x-workflow-cache=miss`
-  - the index had to rebuild because startup warmup had not happened yet or tracked filesystem state changed
-- `x-workflow-cache=bypass`
-  - the cache intentionally fell back to uncached filesystem resolution/materialization because cached state was uncertain
-  - correctness wins over latency in that degraded mode, so the request should stay correct even though it is colder and slower
-
-Operationally:
-
-- the API warms endpoint pointers at startup, so the first request after a clean API start should already avoid the full recursive workflow-tree scan
-- after a project-affecting mutation or an out-of-band tree-shape change, the next request can be a single rebuild `miss`, and the following request should be warm again
-- latest-route saves that only change live project contents refresh materialization without needing to dirty the endpoint index
-- referenced-project loading for published references still uses the existing compatibility path; this filesystem cache pass only accelerates published/latest endpoint execution
-
-In local Docker, those reads still happen against `/workflows`, which is normally a bind mount of the host workflows directory. On Windows/Docker Desktop, that bind-mounted filesystem path can still add noticeable fixed overhead, but the warmed endpoint/materialization path removes the old full-scan-plus-full-reload cost from steady-state trivial requests.
+limit.
 
 ## Managed execution hot path
 
@@ -751,7 +707,11 @@ Important limitation:
 - API-hosted published/latest execution does not currently register package plugins from local app-data
 - package-plugin install/load remains a control-plane and editor/executor concern
 - the execution-plane `app-data` contract is therefore intentionally minimal today; plugin-backed published endpoint execution is not something the current split newly enables
-- App Settings -> `Storage`, `Run recordings`, `Web apps`, `Endpoints`, and `Node executor proxy` use the active settings repository. Fresh/upgraded single-host deployments persist these domains in private SQLite; legacy file mode persists private JSON files under app data. Kubernetes stores the same typed domains as encrypted, revisioned PostgreSQL rows; execution replicas read them directly and the co-located editor executor receives an authenticated loopback startup snapshot plus proxy-setting refreshes. Optional hosted executor/default-debugger websocket URL overrides remain blank by default, which keeps the normal request-host-derived websocket URLs.
+- Compose and Kubernetes store settings in encrypted, revisioned PostgreSQL rows.
+  Execution replicas read them directly. The co-located editor executor receives
+  an authenticated loopback startup snapshot and proxy-setting refreshes.
+  Blank hosted executor and debugger WebSocket URL overrides preserve the
+  request-host defaults.
 
 ## Latest Debugger Model
 
@@ -880,10 +840,9 @@ Latest remote debugging is enabled by default and separate from the executor web
 - the browser-facing websocket path is `/ws/latest-debugger`, optionally followed by `@<channel>`
 - when disabled, websocket upgrades on `/ws/latest-debugger` are rejected with `404`
 
-Endpoint recording persistence is unaffected by debugger state. Latest workflow runs still persist normal recording history when recordings are enabled:
-
-- in `filesystem` mode, as recording bundles under `RIVET_WORKFLOW_RECORDINGS_ROOT` plus SQLite index rows
-- in `managed` mode, as Postgres metadata plus recording/replay blobs in object storage
+Debugger state does not affect recording persistence. When recording is enabled,
+latest workflow runs save metadata in PostgreSQL and recording and replay blobs
+in object storage.
 
 Kubernetes support note:
 
@@ -897,7 +856,7 @@ Kubernetes support note:
 
 `yarn studio-server:dev` preserves the nginx routing and auth model described above.
 
-`yarn studio-server:dev:local` does not recreate that proxy boundary. It starts the services directly and serves the web app from Vite on `http://localhost:5174`.
+When debugging individual services through Vite, account for the missing trusted proxy.
 
 Current Vite wiring in that mode:
 

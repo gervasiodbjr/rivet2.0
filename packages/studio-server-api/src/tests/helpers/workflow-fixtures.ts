@@ -17,7 +17,18 @@ export async function createWorkflowTestRoots(prefix: string): Promise<{
   const appDataRoot = path.join(tempRoot, 'app-data');
   const runtimeLibrariesRoot = path.join(tempRoot, 'runtime-libraries');
 
-  await resetWorkflowTestRoots({ workflowsRoot, recordingsRoot, appDataRoot, runtimeLibrariesRoot });
+  try {
+    await resetWorkflowTestRoots({ workflowsRoot, recordingsRoot, appDataRoot, runtimeLibrariesRoot });
+  } catch (error) {
+    try {
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], 'Workflow root initialization and cleanup failed', {
+        cause: error,
+      });
+    }
+    throw error;
+  }
 
   return {
     tempRoot,
@@ -47,25 +58,4 @@ export async function resetWorkflowTestRoots(roots: {
   }
 
   invalidateAppSettingsRepositories();
-}
-
-type CreatedWorkflowProjectItem = {
-  relativePath: string;
-};
-
-type WorkflowProjectMutations<TCreated extends CreatedWorkflowProjectItem> = {
-  createWorkflowProjectItem(parentRelativePath: string, name: string): Promise<TCreated>;
-  publishWorkflowProjectItem(relativePath: string, options: { endpointName: string }): Promise<unknown>;
-};
-
-export function createRootPublishedProjectFactory<TCreated extends CreatedWorkflowProjectItem>(
-  workflowMutations: WorkflowProjectMutations<TCreated>,
-) {
-  return async function createRootPublishedProject(name: string, endpointName: string): Promise<TCreated> {
-    const created = await workflowMutations.createWorkflowProjectItem('', name);
-    await workflowMutations.publishWorkflowProjectItem(created.relativePath, {
-      endpointName,
-    });
-    return created;
-  };
 }

@@ -78,7 +78,7 @@ Saving never restarts a Pod, cancels work, replays a run or reopens a draining
 replica. The field is unavailable when the deployment cannot enforce it.
 
 The explicit override is encrypted in the existing versioned `app_settings`
-store, scoped to `RIVET_LEGACY_RESTORE_INSTALLATION`. No schema migration is
+store, scoped to `RIVET_INSTALLATION_ID`. No schema migration is
 required. Notifications normally propagate changes promptly; the existing
 five-second settings poll covers lost notifications. An outage can delay this:
 **Saved** confirms persistence, not that every replica has applied the value.
@@ -101,8 +101,7 @@ background status refresh. Stale saves fail with a conflict. An uncertain write
 is read back once; the browser does not automatically repeat it. The runtime-library
 replica list above the field does not report this setting's convergence.
 
-See the [implementation and validation plan](published-execution-concurrency-plan.md)
-for rollout compatibility and the one-time release acceptance exercise.
+See [resource sizing](resource-sizing.md) for the relation between admission and worker count.
 
 ## API and source of truth
 

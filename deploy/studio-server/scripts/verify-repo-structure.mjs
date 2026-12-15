@@ -33,12 +33,14 @@ const requiredPaths = [
   '.yarnrc.yml',
   'scripts/checks/check-package-manager.mjs',
   '.github/workflows/studio-server-images.yml',
-  '.github/workflows/studio-server-ha-scenario.yml',
-  '.github/workflows/studio-server-verify.yml',
+  '.github/workflows/deploy-studio-server.yml',
+  '.github/workflows/build.yml',
   '.github/workflows/studio-server-verification-jobs.yml',
   'deploy/studio-server/scripts/api-test-files.mjs',
   'deploy/studio-server/scripts/run-api-tests.mjs',
-  'deploy/studio-server/scripts/candidate-image-smoke.mjs',
+  'deploy/studio-server/deploy.mjs',
+  'deploy/studio-server/smoke.mjs',
+  'deploy/studio-server/images.mjs',
   'deploy/studio-server/.env.example',
   'deploy/studio-server/.env.kubernetes-local.example',
   'deploy/studio-server/.env.single-machine.example',
@@ -69,7 +71,10 @@ const requiredPaths = [
   'developer-docs/studio-server/architecture.md',
   'developer-docs/studio-server/development.md',
   'developer-docs/studio-server/repo-structure.md',
-  'developer-docs/studio-server/audits/kubernetes-managed-mode.md',
+  'developer-docs/studio-server/kubernetes.md',
+  'developer-docs/studio-server/release.md',
+  'developer-docs/studio-server/runtime-libraries.md',
+  'developer-docs/studio-server/vm-to-managed-migration.md',
   'packages/studio-server-api/package.json',
   'packages/studio-server-web/package.json',
   'packages/studio-server-executor/package.json',
@@ -135,6 +140,7 @@ for (const trackedPath of trackedFiles) {
 const studioServerMarkdownPaths = trackedFiles.filter(
   (trackedPath) =>
     trackedPath.endsWith('.md') &&
+    fs.existsSync(resolveRepoPath(trackedPath)) &&
     (trackedPath.startsWith('developer-docs/studio-server/') || trackedPath.startsWith('deploy/studio-server/')),
 );
 
@@ -296,36 +302,13 @@ for (const markdownPath of [
   );
 }
 
-const verifyWorkflow = readText('.github/workflows/studio-server-verify.yml');
-assert.match(verifyWorkflow, /pull_request:\r?\n\s+branches:\r?\n\s+- develop/);
-assert.doesNotMatch(verifyWorkflow, /codex\/import-studio-server/);
 const verificationJobs = readText('.github/workflows/studio-server-verification-jobs.yml');
-assert.match(verificationJobs, /Prepare migration Git evidence[\s\S]*node scripts\/ci\/prepare-migration-history\.mjs/);
-assert.match(verifyWorkflow, /workflow_call:/);
+assert.match(verificationJobs, /workflow_call:/);
 assert.match(verificationJobs, /run-api-tests\.mjs --shard-index/);
 
 const compatibilityScanner = readText('deploy/studio-server/scripts/update-check.sh');
 assert.match(compatibilityScanner, /SCRIPT_DIR\/\.\.\/\.\.\/\.\./);
 assert.doesNotMatch(compatibilityScanner, /replacing rivet\//i);
-
-const imageWorkflow = readText('.github/workflows/studio-server-images.yml');
-const haScenarioWorkflow = readText('.github/workflows/studio-server-ha-scenario.yml');
-assert.match(imageWorkflow, /uses: \.\/\.github\/workflows\/studio-server-ha-scenario\.yml/);
-assert.match(imageWorkflow, /fast-container-smoke:[\s\S]*studio-server:verify:candidate-images/);
-const imageWorkflowPermissions = /^permissions:\r?\n((?:^[ \t]+[^\r\n]*\r?\n)+)/m.exec(imageWorkflow)?.[1] ?? '';
-assert.match(imageWorkflowPermissions, /^\s+actions:\s+read\s*$/m);
-assert.match(imageWorkflowPermissions, /^\s+contents:\s+read\s*$/m);
-assert.match(imageWorkflowPermissions, /^\s+packages:\s+write\s*$/m);
-assert.match(imageWorkflow, /IMAGE_NAMESPACE: ghcr\.io\/valerypopoff\/rivet2\.0-studio-server/);
-assert.match(
-  haScenarioWorkflow,
-  /name: managed-kubernetes-release-gate-\$\{\{ inputs\.scenario \}\}-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}/,
-);
-assert.match(
-  imageWorkflow,
-  /name: managed-kubernetes-provider-gate-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}/,
-);
-assert.doesNotMatch(`${imageWorkflow}\n${haScenarioWorkflow}`, /cloud-hosted-rivet2-wrapper/);
 
 const dockerfiles = [
   'deploy/studio-server/images/api/Dockerfile',

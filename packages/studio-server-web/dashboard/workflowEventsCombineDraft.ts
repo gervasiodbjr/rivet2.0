@@ -7,11 +7,13 @@ import type {
   CombineConditions,
   CombineSelector,
 } from '../../studio-server-shared/workflow-events-combine';
-import { WORKFLOW_EVENT_METADATA_FIELDS } from '../../studio-server-shared/workflow-events-types';
 import {
   decodeEventField,
   encodeEventField,
+  workflowEventFields,
+  rawEventColumnLabel,
   initialWorkflowEventRange,
+  parseWorkflowEventRange,
   newWorkflowEventQueryId,
   restoreEventFilter,
   toTypedEventFilter,
@@ -44,38 +46,25 @@ export function addCombineSource(d: CombineDraft): CombineDraft {
   return { ...d, sources: [...d.sources, { ...newSource(n), keys: d.sources[0]!.keys.map(() => '') }] };
 }
 export const newCombineDraft = (): CombineDraft => {
-  const range = initialWorkflowEventRange(),
-    sources = [newSource(1), newSource(2)];
+  const sources = [newSource(1), newSource(2)];
   return {
-    from: new Date(range.from).toISOString(),
-    to: new Date(range.to).toISOString(),
+    ...initialWorkflowEventRange(),
     match: 'run',
     sources,
     columns: sources.map((s) => ({ alias: s.id, key: JSON.stringify({ kind: 'time' }), label: s.label + ' time' })),
     conditions: group(),
   };
 };
-const label = (f: CombineField) =>
-  f.kind === 'matchCount'
-    ? 'Match count'
-    : f.kind === 'time'
-      ? 'Time (UTC)'
-      : f.kind === 'data'
-        ? f.path.join(' › ')
-        : f.kind === 'metadata'
-          ? ({ runResult: 'Run result', runDurationMs: 'Run time (ms)' } as Record<string, string>)[f.name] ?? f.name
-          : '';
 export function sourceFields(s: DraftSource, extras = false) {
-  const list: Array<{ field: CombineField; type: string }> = [
-    ...WORKFLOW_EVENT_METADATA_FIELDS.map((name) => ({
-      field: { kind: 'metadata' as const, name },
-      type: name === 'runDurationMs' ? 'number' : 'string',
-    })),
-    ...s.fields,
+  const fields = workflowEventFields(s.fields.map(({ field, type }) => ({ field, types: [type] })));
+  if (!extras) return fields;
+  const time = { kind: 'time' } as const;
+  const matches = { kind: 'matchCount' } as const;
+  return [
+    { field: time, type: 'string', name: JSON.stringify(time), label: rawEventColumnLabel('time') },
+    { field: matches, type: 'number', name: JSON.stringify(matches), label: 'Match count' },
+    ...fields,
   ];
-  if (extras)
-    list.unshift({ field: { kind: 'time' }, type: 'string' }, { field: { kind: 'matchCount' }, type: 'number' });
-  return list.map(({ field, type }) => ({ field, type, name: JSON.stringify(field), label: label(field) }));
 }
 export const refId = (alias: string, field: CombineField) => JSON.stringify({ alias, field });
 export function resultFields(d: CombineDraft) {
@@ -91,7 +80,7 @@ export function captureCombine(d: CombineDraft): CombineQuery {
   if (names.includes('') || new Set(names).size !== names.length) throw new Error('Give each source a unique name.');
   if (!headings.length || headings.includes('') || new Set(headings).size !== headings.length)
     throw new Error('Choose columns with unique headings.');
-  if (!(Date.parse(d.from) < Date.parse(d.to))) throw new Error('Choose a valid time range.');
+  const range = parseWorkflowEventRange(d.from, d.to);
   const options = resultFields(d),
     byRef = new Map(options.map((o) => [o.name, o]));
   const lookup = (name: string) => {
@@ -121,8 +110,7 @@ export function captureCombine(d: CombineDraft): CombineQuery {
   });
   return {
     mode: 'combine',
-    from: d.from,
-    to: d.to,
+    ...range,
     match: d.match,
     sources,
     columns: d.columns.map((c) => ({

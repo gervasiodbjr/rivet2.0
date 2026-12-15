@@ -79,7 +79,7 @@ verified recovery checkpoint. When service resumes, the managed maintenance
 owner begins compacting older recordings in bounded batches. Both features
 start automatically. Recovery uses schema 23-aware readers or the verified
 pre-cutover backup procedure.
-[Schema 23 rollout and restore](../../developer-docs/studio-server/recording-snapshot-sharing-plan.md#rollout-and-restore)
+See [upgrade and recovery](../../developer-docs/studio-server/release.md#failure-and-recovery).
 
 Frozen endpoint capture requires schema 22 and compatible readers on all
 control and execution replicas when publication opens. An installation already
@@ -135,36 +135,21 @@ as the applications. Staging/production ownership is still fail-closed.
 
 Existing file/SQLite installations are not upgraded in place or automatically
 adopted. Export/transfer with their previous working release first and retain
-their data and keys until the replacement is verified. For original version-1
-legacy backups, use **Settings → Storage → Restore legacy backup**: validate,
-confirm replacement, then Rivet drains, imports, verifies and restarts automatically.
-This restores workflows, publications, recordings and supported settings, not
-arbitrary SQLite or volume snapshots. Deletion is installation-scoped; unrelated
-objects, tables and unproven historical versions remain protected.
+their data and keys until the replacement is verified. Follow the
+[offline migration guide](../../developer-docs/studio-server/vm-to-managed-migration.md)
+for a complete source copy and an empty managed destination.
 
 ## Kubernetes shape
 
-Explicit `studio-server:dev:kubernetes-test` and
-`studio-server:kubernetes:release` commands retain cluster ownership, reader,
-release and recovery checks. The optional single-machine chart co-locates roles;
-the cluster profile can scale execution separately. Neither choice changes the
-application's shared PostgreSQL/S3 coordination.
+For hosted releases use [Deploy Studio Server](../../developer-docs/studio-server/release.md)
+with one main commit SHA. It upgrades disposable staging and verifies a
+published workflow and recording before requesting production approval.
+The standalone Kubernetes release CLI is retired. The Compose commands
+above still require their own immutable manifests.
 
-Normal Kubernetes releases automatically select CI's promoted production manifest:
-
-```bash
-yarn studio-server:kubernetes:release -- --context <context> --namespace <namespace> --release rivet --values <environment-values.yaml> --confirm rivet
-```
-
-Docker and registry access are required for automatic selection. Add `--dry-run`
-instead of `--confirm rivet` for preflight without cluster changes. Add
-`--manifest <promoted-manifest>` for an explicit release pin; it remains mandatory
-with `--rollback-to`. The exact clean source checkout, chart, schema, immutable
-images and lineage protections still apply. This default is Kubernetes-only;
-the staging/production Compose commands above still require their explicit pins.
-
-See [Kubernetes](../../developer-docs/studio-server/kubernetes.md) for gateways,
-capacity, isolated local PostgreSQL/MinIO rehearsal and production qualification.
+Use `studio-server:dev:kubernetes-test` for the local cluster. See
+[Kubernetes](../../developer-docs/studio-server/kubernetes.md) for gateways,
+capacity and the isolated local PostgreSQL/MinIO rehearsal.
 
 The shared production/test Helm overlays contain application policy only, not
 cloud addresses, database identities or credential Secret names. Supply those
@@ -197,6 +182,5 @@ Start with [Supported Server Stack](../../developer-docs/studio-server/server-st
 [Deployment Status](../../developer-docs/studio-server/deployment-status.md).
 
 Run focused contracts and relevant builds, then headless
-`studio-server:ui:observe` for browser-visible changes. Destructive Docker/Kubernetes
-restore fixtures require explicit opt-in and disposable owned installations.
-Local results do not replace external cloud-provider or promoted release qualification.
+`studio-server:ui:observe` for browser-visible changes.
+Hosted releases also require the [staging upgrade and smoke test](../../developer-docs/studio-server/release.md).

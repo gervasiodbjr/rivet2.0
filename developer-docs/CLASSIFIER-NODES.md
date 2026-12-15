@@ -439,7 +439,7 @@ The verified sizes (2026-10-30) are Baseten Joey-1 2B, Elephant-1 9B and
 Mammoth-1 27B ([Baseten model card](https://huggingface.co/baselabs/joey-1)),
 Microsoft Decision-1 9B ([Microsoft announcement](https://commandline.microsoft.com/microsoft-decision-1-model-foundry/)),
 and both curated Perplexity models 27B ([Perplexity model names](https://docs.perplexity.ai/docs/decisions/quickstart#model-names)).
-Jev, hosted Liquid d1/d1.1, GPT-6 Luna and SubQ Snap retain labels without a size
+Jev, hosted Liquid models, GPT-6 Luna and SubQ Snap retain labels without a size
 because no parameter count was verified for those exact models. Do not infer a
 hosted model's size from a similarly named open-weight sibling.
 **Custom model…** reveals a text field while preserving the current model until
@@ -489,26 +489,23 @@ or capability: update those separately only when verified.
 
 Liquid d1's Core-owned accounting rate is **$0.02 / MTok input** and **$0 / MTok output**, rechecked against [Liquid's pricing page](https://www.liquid.ai/pricing) on 2026-10-26 rather than the older launch price. The [decision-model API documentation](https://docs.liquid.ai/lfm/models/d1) defines the compatible question/response protocol. The implicit Model selection and canvas default follow the selected provider. Switching providers does not overwrite an explicit authored or input-supplied model: select the new provider's default. Calibrated thresholds may need reevaluation when changing models, even though the question format is compatible.
 
-#### Liquid d1.1
+#### Liquid d1.3 Ultra
 
-The existing `liquid` provider also accepts `d1.1` in inline, Profile and Model-input
-paths. Rivet retains `d1` as its default so updating Rivet does not silently change
-an authored model or calibrated decisions. The shared model dropdown makes `d1.1`
-discoverable without adding another provider, credential or node format.
-Both recognized models support shared-State images through the same ordered
-top-level `images` array and numbered State references, with the same eight-image,
-4.5 MB request, 10,000-patch and 100:1 aspect-ratio limits. Neither supports images
-inside Question Instructions or Bounding Box in this integration. Unknown future
-model IDs and `d1:free` remain image-disabled; text requests stay forward-compatible.
+Select `d1.3-ultra` inline, in a Profile or via the Model input. The
+[hosted model guide](https://docs.liquid.ai/lfm/models/d1) lists $0.042 per
+million input tokens including images, with zero output tokens. Require an
+exact request and response model match for this rate. Keep legacy `d1` pricing
+separate and leave `d1.1` unpriced. Liquid deprecated both older IDs. Rivet
+retains the `d1` default to preserve calibrated workflows.
 
-The public pricing page names `d1`, not `d1.1`. Until a rate is explicitly verified
-for the latter, d1.1 Cost is unknown/excluded, and d1/d1.1 requested/returned pairs
-are not presumed pricing aliases. Output generation remains zero; free output
-alone is not a verified total cost. Tests preserve raw Usage and Answers.
-`OpenAIDecisions.test.ts` covers both Liquid models with real Profile-node outputs,
-and `ClassifierState.test.ts` checks d1.1's image admission bound. The existing
-hosted Liquid observer checks d1.1 selection and Profile extraction without
-rewriting legacy/default d1 configuration.
+The picker and image admission share the same Liquid model list. All three
+use ordered top-level `images` and numbered State references with the existing
+eight-image, 4.5 MB request, 10,000-patch and 100:1 aspect-ratio limits.
+Liquid accepts PNG, JPEG and WebP. GIF fails before HTTP.
+Other IDs remain text-only. Rivet exposes Choice, Score and Noul with shared
+State images. Ultra also supports [Bounding Box](#bounding-box-questions).
+Audio, question images and additional Liquid question types
+are outside this adapter's contract.
 
 Local real-HTTP verification (no provider credentials or paid inference):
 
@@ -517,8 +514,11 @@ postman simulation run postman/simulations/rivet-liquid-decisions.sim.yaml --por
 yarn workspace @valerypopoff/rivet2-core exec tsx scripts/check-liquid-simulation.mts
 ```
 
-See its [simulation context](../postman/simulations/rivet-liquid-decisions.context.md)
-for source assumptions and run evidence. Stop the local listener afterwards.
+The [simulation](../postman/simulations/rivet-liquid-decisions.context.md) sends
+one request per model. Legacy IDs run inline. Ultra uses the Profile's Model
+input with a mixed batch including Box. Keep the inline settings distinct from
+the Profile so ignoring the Profile cannot accidentally pass. Stop the listener
+afterwards.
 
 ### Microsoft Decision-1 through OpenRouter
 
@@ -572,19 +572,23 @@ Classifier Evaluate has one optional multimodal **State** input, not a separate 
 ### SubQ Snap Decisions
 
 `subq` keeps its existing provider ID and registry position.
-Its default decision model is `subq-snap-1.2` (Snap 1.2 in the picker),
+Its default decision model is `subq-snap-1.3` (Snap 1.3 in the picker),
 using `POST https://api.subq.ai/v1/systemone` with Bearer authentication. Do not
 send it to Chat Completions, or list `subq-preview` as a decision model: that
 model is early-access chat. The public preview may require account credits/access.
-The picker retains `subq-snap-1.1` as **Snap 1.1 (deprecated)** for explicit saved
-selections; opening an existing node does not rewrite its model. Both inline
-and Profile editors use this shared catalog. New or unset SubQ models use 1.2.
+The picker retains `subq-snap-1.2` and `subq-snap-1.1` with deprecated labels for
+explicit saved selections; opening an existing node does not rewrite its model.
+Both inline and Profile editors use this shared catalog. New or unset SubQ models use 1.3.
+Both pickers also offer `subq-snap-latest` (Snap latest). It uses the documented
+1.3 image, question, option and request-byte limits. Its preview prices stay
+unknown because the alias can move; completed calls can use a recognized returned
+version's rates without assuming a future version has the same price.
 `subq.ts` owns the one model catalog, with the default first. Picker labels and
-the known IDs used for image support and equal-rate pricing derive from it.
+the known IDs used for image support and documented pricing redirects derive from it.
 Recheck capabilities and rates before adding another model to this catalog.
-Sources checked 2026-11-15: [API](https://docs.subq.ai/endpoints/decisions-api/),
-[models](https://docs.subq.ai/using-the-api/models/),
-[authentication](https://docs.subq.ai/using-the-api/authentication/).
+Sources checked 2026-12-10: [release notes](https://docs.subq.ai/using-the-api/release-notes/),
+[API](https://docs.subq.ai/endpoints/decisions-api/),
+[models](https://docs.subq.ai/using-the-api/models/).
 
 Credential defaults are `subqApiKey` / `SUBQ_API_KEY`; strict saved settings use
 `settings.classifierProviders.subq.apiKey`. Existing registry-driven settings,
@@ -592,12 +596,22 @@ environment loading, node editors, extraction and profile fallback require no ne
 host-specific branch. Node execution is required; credentials remain executor-owned.
 
 The native response matches the shared Choice/Score/Noul validator. `subq.ts`
-owns its request mapping and capabilities: 1–128 questions, names at most 100
-Unicode code points, PNG/JPEG/WebP only, at most 4 images, 4 MiB decoded each and
-8 MiB decoded total. Its JSON body stays below 13 MiB. The provider checks the
+owns its request mapping and capabilities. Explicit 1.3 allows 1–256 questions,
+2–2,500 options per Choice, at most 16 images and 23 MiB decoded images in total;
+its JSON body is at most 32 MiB. Legacy IDs retain 128 questions, 255 options,
+4 images, 8 MiB decoded total and a JSON body at most 13 MiB. All versions allow
+PNG/JPEG/WebP only, 4 MiB decoded per image and question names at most 100 Unicode
+code points. Shared question preparation and the Question node's authored/input
+criteria use `CLASSIFIER_LIMITS.choiceOptions` (2,500 options) so Profile
+snapshots can reach 1.3; each provider enforces its own limit (255 for other built-in providers).
+The provider checks the
 393,216-token context limit; Rivet does not estimate it from character count or
 truncate/split evidence. Unsupported images fail as a capability error before
 HTTP and can select the next profile, not damage the whole bundle.
+Provider byte limits measure the serialized UTF-8 body, not JavaScript string
+length. SubQ opts into `maxRequestBytesInclusive`; existing strict provider caps
+(including Liquid's body below 4.5 MB) keep their boundary behavior. Expanded
+preparation work remains independently bounded by the shared Core safety limits.
 
 Rivet-native images and User-message sequences use the shared numbered `[Image N]`
 text mapping, preserving captions and message boundaries. SubQ's `images` entries
@@ -607,13 +621,29 @@ JSON State remains unchanged, including fields that happen to look like images.
 No remote URLs/files are fetched. All existing cancellation, request snapshot,
 retry, redaction and opt-in body diagnostics remain shared.
 
-Pricing is **$0.04 / million input tokens**, free output, for the exact verified
-`subq-snap-1.2` and deprecated `subq-snap-1.1` requested/returned models only.
-Their equal rates cover a legacy request answered as 1.2. The current model catalog supersedes
-the launch article's $0.05 figure; record the discrepancy instead of guessing an
-alias or using a prefix match. Usage is aggregate: do not multiply by questions
-or add image tokens again. Unknown model pairs have unknown Cost. SubQ's documented
-400/401/402/403/422 statuses remain permanent per-request failures; 429 respects
+Standard pricing is **$0.04 / million text input tokens**, **$0.08 / million image
+input tokens** for 1.3, with free output. Legacy 1.2/1.1 receipts use $0.04 for all
+input tokens and free output. The release notes document retired IDs redirecting
+to 1.3: match the exact requested/returned model pair and apply the returned model's
+rates. A request through `subq-snap-latest` is priced only when the response names
+a recognized pinned version; an alias-valued or future-model response stays
+unknown. Never infer pricing from a prefix or assume the alias stays on 1.3.
+The model page currently shows a free promotion; these are the standard rates
+specified in the release notes, not a claim about account-specific discounts.
+
+The documented API receipt exposes aggregate `input_tokens`, not a text/image
+breakdown. Text-only 1.3 calls can therefore calculate Cost; image calls keep Cost
+unknown unless total input is zero. Preserve their raw Usage without `totalCost`;
+never charge all input at either rate or estimate image tokens from bytes/pixels.
+Prepared evidence metadata supplies this distinction without eagerly creating
+request diagnostics or interpreting ordinary JSON fields as images. Physical
+attempt costs follow the same rule. Explicit authored flat-rate Token Pricing
+overrides retain their existing semantics. Both pricing editors show the separate
+text/image default rates and explain that manual overrides apply one Input rate
+to all input tokens; copying defaults does not create a modality-aware override.
+Usage is aggregate: do not multiply by questions or add image tokens again.
+Unknown model pairs have unknown Cost. SubQ's documented
+400/401/402/403/413/422 statuses remain permanent per-request failures; 429 respects
 Retry-After, while 503 uses the explicit non-200 retry policy. Malformed 2XX
 responses fail validation without a retry. Existing profile fallback still applies.
 HTTP 401 keeps the invalid-credentials guidance; HTTP 403 instead explains denied
@@ -627,14 +657,32 @@ SubQ stores Decisions inputs/outputs, including images, under its
 `store: false` is documented for chat/Responses, not Decisions; do not invent that
 field or promise zero retention. Organization-level ZDR is provider-managed.
 
-`SubQDecisions.test.ts` covers native wire shapes, all question types, inline and
-profile calls, credential isolation, diagnostic privacy, image formats/boundaries,
-Unicode names, exact pricing, retry/permanent errors and fallback. The
-preflight table checks the specific rejection reason and an independent zero-HTTP
-counter; an assertion thrown inside a mock fetch can otherwise be mistaken for
-the expected provider failure. Remote-image rejection has the same guard.
-The existing parameterized `jev-nodes.spec.ts` additionally checks SubQ selection, extraction,
-model preservation and persisted saved credentials in the actual hosted editor.
+`SubQDecisions.test.ts` owns the provider-specific wire format, model IDs, pricing
+pairs, image formats/limits and Unicode names. Its four inline/Profile cases cover
+image messages and explicit JSON containing valid image text; the shared pricing
+suite owns the Usage on/off matrix. One end-to-end fallback case carries an actual
+Question node's expanded criteria from a legacy Profile to the latest alias and
+checks structured attempt outcomes. Question construction boundaries belong in
+`ClassifierPreparation.test.ts`, independently of the provider.
+
+Shared credential, response-shape and transport suites own key precedence,
+diagnostic privacy, retries, permanent HTTP errors and cancellation, including
+SubQ's registry entry. The permanent-error table checks both thrown and observed
+401/403 guidance. Keep these policies out of provider-specific test copies. The
+SubQ preflight table verifies the rejection reason and an independent zero-HTTP
+counter; errors thrown inside a mock fetch must not stand in for preflight success.
+Large rejection fixtures are created per case; repeated images reuse fixture bytes
+while still counting every occurrence toward the decoded total. Keep the real
+23 MiB/one-byte-overflow test; byte-limit strictness itself uses a tiny UTF-8 fixture
+in `ClassifierExecutionPreparation.test.ts`.
+
+`jev-nodes.spec.ts` owns selection, extraction and saved credentials, with one
+representative retired-model editing flow. Core catalog/wire cases cover every
+curated ID, including both retired versions. `llm-credential-names.spec.ts` owns
+the rendered current/retired/alias prices and aggregate-usage notice in both editors.
+Do not repeat those price-panel round trips in the provider-selection flow.
+The local HTTP smoke test below deliberately keeps both inline and Profile failure
+wrappers: it verifies actual transport/parsing at a separate boundary from fetch spies.
 Local real-HTTP verification (no provider key or credits):
 
 ```sh
@@ -644,7 +692,8 @@ yarn workspace @valerypopoff/rivet2-core exec tsx scripts/check-subq-simulation.
 
 The local mock is derived from the published contract; owner-mock search requires
 Postman sign-in and was unavailable. The API discovery index had no matching SubQ
-resource. Check its nine request receipts: two successful node calls, two 402s,
+resource. Check its thirteen request receipts: four successful node calls (text and images),
+two resolved-alias calls (text and images), two 402s,
 two 403s, 429 then success, and a slow response after the caller's timeout. This exercises
 real HTTP/client parsing, not live model quality/access. Stop the simulation after
 verification. No mock or service publication is required.
@@ -725,7 +774,7 @@ full image content (including animated PNG rejection), processed/expanded image
 size and token/context limits; Rivet's header inspection is not a decoder. No
 automatic resizing, format conversion or experimental long-context header is added.
 Usage already includes image input tokens: charge the ordinary Jev input rate once.
-Bounding Box requires the verified Jev 1.14 models described below. Question-local
+For Jev, Bounding Box requires the verified 1.14 models described below. Question-local
 Instructions use the same image contract.
 
 `JevImages.test.ts` covers inline/Profile use, aliases, ordered/repeated images,
@@ -829,33 +878,37 @@ The Question editor labels native `type: 'box'` as **Bounding Box**. The
 [Jev Box contract](https://docs.typesafe.ai/primitives/box) requires 1.14;
 `JEV_BOX_MODELS` allows only `jev-1.14.0`, `jev-latest` and `jev-preview`.
 `supportsBoxQuestions` is separate from image capability (Jev 1.13 has images
-but no Box). Unverified models and other providers fail as `capability` before
+but no Box). Liquid enables Box only for `d1.3-ultra`. Other models fail as `capability` before
 HTTP; ordered Profile fallback preserves the complete mixed question batch.
 
 Box takes Instructions and no Criteria. The editor hides criteria controls,
 ports and inactive interpolation references without deleting saved settings;
 the node never reads hidden Criteria inputs. Direct definitions with non-undefined
-criteria fail validation. Each Box needs an image in shared State or its own
-Instructions; another question's private image does not satisfy it. Requests
+criteria fail validation. Each Jev Box needs an image in shared State or its own
+Instructions; another question's private image does not satisfy it. Jev requests
 retain native Box shape and enable the experimental image header.
 
-Answers contain `{ type: 'box', box: { top, bottom, left, right }, confidence }`.
+Jev answers contain `{ type: 'box', box: { top, bottom, left, right }, confidence }`.
 The four documented edges are fractions of image dimensions from the top-left.
 Response validation requires exactly four own finite-number edges and an own
 finite confidence; it preserves provider values without range/order checks,
 clamping, rounding or conversion to pixels, consistent with the existing numeric
-trust contract. Missing/wrong-type fields remain malformed responses. Box always
-returns one box, with no not-found sentinel: use a separate Noul visibility check.
+trust contract. Missing/wrong-type fields remain malformed responses. Jev always
+returns one box. Use a separate Noul visibility check.
+
+Liquid requires exactly one shared image for the whole batch and sends no Jev
+header. Its answers also require a finite `found` probability. Liquid can return
+an explicit `box: null` for an absent target. Preserve this distinction from a
+missing field and validate non-null coordinates as for Jev.
 There is no automatic image cropping or overlay. Jev output usage is retained;
 the documented output-token price remains free.
 
-`ClassifierBoundingBox.test.ts` covers node construction and inactive settings,
-all verified models, inline/Profile modes, shared/local image placement, mixed
-Box/Noul batches, fallback, zero-HTTP capability/input failures, malformed shape
-and trusted numeric values. The browser fixture switches Choice→Box→Choice→Box
-and executes the resulting Question graph. The existing local simulation also
-runs actual Box HTTP requests with generated PNGs; neither proves live model
-accuracy, availability or production readiness. This provider feature remains experimental.
+`ClassifierBoundingBox.test.ts` checks Jev image placement, Profile fallback
+and Liquid's found and absent targets in one billed request. It checks malformed
+answers directly and verifies that unsupported batches fail before HTTP.
+`ClassifierState.test.ts` covers the eight-image boundary for ordinary Liquid
+questions. The browser fixture switches Choice→Box→Choice→Box and executes
+the resulting Question graph. Local fixtures do not measure live model accuracy.
 
 `OpenAIDecisions.test.ts` runs real Question/Evaluate nodes and mocked HTTP boundaries for mixed/legacy/structured definitions, special keys, native diagnostics, shared image bytes, snapshots, unsupported question image fields, capability rejection, refusals, retry payloads and response shape. `ClassifierState.test.ts` exercises real Assemble Message/Array/Evaluate chains, ordered native provider payloads, structured-state compatibility, bare base64 detection, rejected content and provider limits. The headless observer covers OpenAI selection, model/credential defaults, the State port and absence of separate Images/Question image controls. Live calls require an operator-supplied key; mock contract tests do not prove account/model access.
 
@@ -881,9 +934,10 @@ First-party providers expose `evaluateInput` for graph-owned Rivet State wrapper
 and `evaluate` for existing provider arguments; both reference the same runner.
 The node uses the former when available. Custom descriptors that implement only
 `evaluate` still receive the existing normalized `state`/`stateMessages` shape.
-Their resource preflight remains node-owned and uses one cumulative budget for
-Model, normalized State and all active Question ports; only the shared runner path
-can remove that redundant walk. The node checks its original deadline after any
+Their preparation remains node-owned and uses one cumulative budget for Model,
+original State preparation and all active Question ports. Pass that budget into
+State normalization; recounting only the normalized result loses the work and
+bytes charged for omitted fields. The node checks its original deadline after any
 provider returns, even with diagnostics disabled. Custom providers remain
 responsible for bounding asynchronous waits and honoring the passed signal/deadline.
 Do not add trusted-input flags, private-brand registries or validation bypasses.
@@ -1080,9 +1134,9 @@ for known costs: `{ llm, classifier, other }`, in USD. Evaluate contributes to
 See [execution data flow](./EXECUTION-DATA-FLOW.md) for ownership, early snapshots,
 authored metric-name overrides, and incomplete-pricing semantics.
 
-Rates were rechecked against the primary provider documentation on 2026-10-07. Charge the successful response's aggregate `usage.input_tokens` once: do not estimate tokens from text length/base64 bytes, multiply by question count, or add image tokens separately. [Liquid's usage contract](https://docs.liquid.ai/lfm/models/decision-models) already includes image tokens for every question (for example, two questions about a 1024×1024 image include 3,072 image tokens plus text). Jev reports request-level usage. OpenAI Decisions' cache-read, cache-write and output charges are zero; do not import Chat/Responses caching discounts or output rates even if those detail fields are present. Its long-context threshold uses `input_tokens`, not `total_tokens` or output tokens. `ClassifierCredentialsAndPricing.test.ts` exercises these rules through the calculator and real Evaluate nodes, with multi-question text/image evidence, diagnostics, Usage details on/off, tiny fractional USD costs, and both sides of the context threshold.
+Rates were rechecked against the primary provider documentation on 2026-10-07. Charge the successful response's aggregate `usage.input_tokens` once: do not estimate tokens from text length/base64 bytes, multiply by question count, or add image tokens separately. [Liquid's usage contract](https://docs.liquid.ai/lfm/models/d1) includes shared images once per request, even with multiple questions. Jev reports request-level usage. OpenAI Decisions' cache-read, cache-write and output charges are zero; do not import Chat/Responses caching discounts or output rates even if those detail fields are present. Its long-context threshold uses `input_tokens`, not `total_tokens` or output tokens. `ClassifierCredentialsAndPricing.test.ts` exercises these rules through the calculator and real Evaluate nodes, with multi-question text/image evidence, diagnostics, Usage details on/off, tiny fractional USD costs, and both sides of the context threshold.
 
-Core's provider registry owns exact model-pricing groups. Both requested and returned model IDs must belong to the same verified group; do not infer rates from prefixes or treat aliases as proof about a future returned version. [TypeSafe's models](https://docs.typesafe.ai/models), rechecked on 2026-10-24, document `jev-1.13.0` and `jev-1.14.0` at $0.042/MTok input with free output. Both `jev-latest` and `jev-preview` currently resolve to 1.14.0. All four IDs belong to the verified Jev pricing group; an unlisted future version remains unpriced. Regression tests cover explicit 1.14.0 and alias requests through both inline and profile modes, with Usage details on/off. Liquid's documented paid `d1` rate is $0.02/MTok input, rechecked on 2026-10-26; `d1.1`, `d1:free` and unrecognized IDs have unknown pricing here, not assumed paid or zero. [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions) prices `gpt-6-luna` input at $0.10/MTok with free output, cached reads at $0.01/MTok and cache writes at $0.125/MTok; its [model documentation](https://developers.openai.com/api/docs/models/gpt-6-luna) doubles input and cache rates for the entire request above 272,000 input tokens. Regional/account-specific premiums are not inferred from token usage.
+Core's provider registry owns exact model-pricing groups. Both requested and returned model IDs must belong to the same verified group; do not infer rates from prefixes or treat aliases as proof about a future returned version. [TypeSafe's models](https://docs.typesafe.ai/models), rechecked on 2026-10-24, document `jev-1.13.0` and `jev-1.14.0` at $0.042/MTok input with free output. Both `jev-latest` and `jev-preview` currently resolve to 1.14.0. All four IDs belong to the verified Jev pricing group; an unlisted future version remains unpriced. Regression tests cover explicit 1.14.0 and alias requests through both inline and profile modes, with Usage details on/off. Liquid `d1.3-ultra` costs $0.042/MTok input with free output. Liquid's documented paid `d1` rate is $0.02/MTok input, rechecked on 2026-10-26; `d1.1`, `d1:free` and unrecognized IDs have unknown pricing here, not assumed paid or zero. [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions) prices `gpt-6-luna` input at $0.10/MTok with free output, cached reads at $0.01/MTok and cache writes at $0.125/MTok; its [model documentation](https://developers.openai.com/api/docs/models/gpt-6-luna) doubles input and cache rates for the entire request above 272,000 input tokens. Regional/account-specific premiums are not inferred from token usage.
 
 `calculateClassifierUsageCost` receives requested/returned identities and safe successful-response usage. `modelPricing` supports explicit alias groups and long-context rates; the legacy descriptor `pricing` shorthand now applies only when both IDs exactly match `defaultModel`. No identities or unknown pricing returns `undefined`, excluding Cost and omitting Usage.totalCost while preserving Answers/Usage. The same result feeds both outputs and existing GraphProcessor accumulation. Tests cover strict credential selection with conflicting sources, new-node/legacy Automatic behavior, unpriced models, mismatched identities, aliases, threshold boundaries and real graph accounting.
 
@@ -1100,7 +1154,50 @@ Successful responses use a byte-limited stream reader, never `Response.json()`. 
 
 Every successful evaluation computes base estimated USD cost independently of `outputUsage` and emits numeric `cost` for GraphProcessor's existing accumulator. `outputUsage` still controls only the optional `Usage.totalCost` projection. Unsafe token counts or unavailable pricing exclude Cost rather than fabricate zero; actual zero-token evaluations emit zero. Graph totals remain the existing sum of available numeric costs, not a guarantee that unpriced activity was free. Retries without successful usage do not manufacture charges; cost reflects the final successful response, not an authoritative provider invoice. Caught failures exclude Cost alongside other normal outputs. Normal, split, mixed-provider and subgraph tests prove exactly-once accumulation, including a retry and both Usage settings.
 
-`classifier/json.ts` is the shared JSON-data validator/snapshot API for structured State, instructions and criteria. It inspects own property descriptors rather than executing getters or array iterators: reject accessors, sparse arrays, non-plain objects, cycles and callable/accessor `toJSON` hooks before serialization. Ordinary string-valued JSON fields named `toJSON` remain valid. `classifier/questions.ts` applies one question-shape contract at the shared preparation boundary; required fields must be own and enumerable so they cannot disappear from the request snapshot. Optional undefined envelope properties (such as absent Noul criteria) remain supported, but undefined structured values do not. Question batch flattening uses array indices, rejects holes/accessors/cycles, and never runs custom iterators. Providers build an ordinary array of individually prepared questions, preventing a batch-level serialization hook from dropping questions. `ClassifierInputSnapshot.test.ts` covers these rules through every registered provider and the real Evaluate node, including zero-HTTP rejection and valid JSON preservation.
+`classifier/json.ts` supplies strict snapshots for instructions, criteria and
+multimodal messages over the descriptor-based `ClassifierValueBudget` walker.
+Reject accessors, sparse arrays, non-plain objects, cycles and callable/accessor
+`toJSON` hooks without invoking them. String-valued `toJSON` fields remain data.
+Question fields must be own and enumerable. Optional undefined envelope fields
+(such as absent Noul criteria) remain supported; undefined structured entries
+fail with a diagnostic identifying that value. Question batches use indexed
+array reads and individually prepared definitions, so custom iterators and
+batch-level serialization hooks cannot drop evidence.
+
+Structured State alone opts into `normalizeUndefined` through `snapshotJsonState`
+in `classifier/state.ts`: omit enumerable own undefined object properties
+recursively, and replace explicit undefined array elements with `null`. Thus
+`{ keep: 1, missing: undefined, items: [undefined] }` becomes
+`{ keep: 1, items: [null] }`. Other JSON values and special property names retain
+their values. The validating/copying walk detaches upstream data without mutation
+or a stringify/parse round-trip. This applies to `object`/`object[]`, JSON inferred
+from `any`/`any[]`, inline/profile execution and direct provider calls. Multimodal
+snapshots stay strict. Question Instructions reuse parsing through
+`ClassifierQuestionPreparation.normalizeInstructions`, which selects strict JSON
+and shares the Question budget with Criteria.
+
+All existing safety, byte, depth, expanded-value and cancellation checks remain.
+Omitted fields, discarded message metadata and repeated references still consume
+conservative byte/work budgets. Profile and legacy custom-provider execution pass
+their cumulative budget into State normalization; recounting only the smaller
+normalized result would lose those charges. Missing State charges its empty
+string. Each attempted profile receives a separate validated State/Question
+snapshot under its deadline and cancellation check, protecting later candidates
+from a failed custom provider's mutations, including nested JSON and message parts.
+
+Keep regression ownership focused: `ClassifierStateUndefined.test.ts` covers
+wrappers, immutability, strict Question inputs, State limits and direct-provider
+object/array wire bodies. `ClassifierProfiles.test.ts` combines normalized State,
+exact diagnostics and cost in one registry-driven inline/profile parity check;
+do not multiply it by wrappers already covered locally. It also keeps upstream
+mutation and candidate mutation as distinct fallback cases.
+`ClassifierExecutionPreparation.test.ts` covers the legacy provider budget,
+`ClassifierPreparation.test.ts` covers cumulative Instructions/Criteria budgets,
+and `ClassifierInputSnapshot.test.ts` checks strict boundaries through the registry.
+Keep byte and value limits distinct. Assert captured wire bodies after stubbed
+requests finish so assertion failures cannot become transport retries. One
+State/diagnostics test covers ignored legacy node timeouts; active provider and
+profile deadlines retain their separate tests.
 
 Root JSON State must be a string, object or array in graph **and direct provider**
 calls. Null, undefined, boolean and number roots fail shared preparation, before

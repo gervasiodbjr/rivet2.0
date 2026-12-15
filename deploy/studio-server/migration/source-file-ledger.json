@@ -66,7 +66,9 @@
         {
           "path": ".github/workflows/studio-server-verify.yml",
           "migrationMode": "100644",
-          "migrationBlob": "1b8297a756383089d78c1caa297b480b67f6eb28"
+          "migrationBlob": "1b8297a756383089d78c1caa297b480b67f6eb28",
+          "currentPath": ".github/workflows/studio-server-verification-jobs.yml",
+          "currentReason": "Build calls the reusable Studio Server verification jobs directly."
         }
       ]
     },
@@ -626,7 +628,9 @@
         {
           "path": "developer-docs/studio-server/refactor-history.md",
           "migrationMode": "100644",
-          "migrationBlob": "b57eab63e4b653d02524b88629ebc0fd10d3394c"
+          "migrationBlob": "b57eab63e4b653d02524b88629ebc0fd10d3394c",
+          "currentPath": "developer-docs/studio-server/architecture.md",
+          "currentReason": "The architecture guide records current boundaries and the reasons for them."
         }
       ]
     },
@@ -682,7 +686,9 @@
         {
           "path": "developer-docs/studio-server/wrapper-managed-code-runner-speed-plan.md",
           "migrationMode": "100644",
-          "migrationBlob": "5ff63d1cae3e6e017bc8bfd2b94601ea2aecc345"
+          "migrationBlob": "5ff63d1cae3e6e017bc8bfd2b94601ea2aecc345",
+          "currentPath": "developer-docs/studio-server/runtime-libraries.md",
+          "currentReason": "The runtime library guide documents Code node execution, snapshot ownership and verification."
         }
       ]
     },
@@ -858,7 +864,9 @@
         {
           "path": "developer-docs/studio-server/audits/kubernetes-managed-mode.md",
           "migrationMode": "100644",
-          "migrationBlob": "3f8583737eefff724576c144f26e4a5cc28cf239"
+          "migrationBlob": "3f8583737eefff724576c144f26e4a5cc28cf239",
+          "currentPath": "developer-docs/studio-server/kubernetes.md",
+          "currentReason": "The Kubernetes guide owns managed storage, routing and deployment requirements."
         }
       ]
     },
@@ -872,7 +880,9 @@
         {
           "path": "developer-docs/studio-server/audits/loc-reduction.md",
           "migrationMode": "100644",
-          "migrationBlob": "3249b10adf81db750f711a58ed2a27a46bb779c6"
+          "migrationBlob": "3249b10adf81db750f711a58ed2a27a46bb779c6",
+          "currentPath": "developer-docs/studio-server/repo-structure.md",
+          "currentReason": "The repository guide documents module ownership and boundaries after consolidation."
         }
       ]
     },
@@ -1126,7 +1136,9 @@
         {
           "path": "deploy/studio-server/scripts/kind-managed-release-cluster.yaml",
           "migrationMode": "100644",
-          "migrationBlob": "63f50a8eb093204e12743fde2dc0c15c34b64aa2"
+          "migrationBlob": "63f50a8eb093204e12743fde2dc0c15c34b64aa2",
+          "currentPath": "deploy/studio-server/deploy.mjs",
+          "currentReason": "Deploy Studio Server exercises the actual predecessor upgrade and published fixture in disposable staging."
         }
       ]
     },
@@ -1140,7 +1152,9 @@
         {
           "path": "deploy/studio-server/scripts/kubernetes-managed-provider-gate.mjs",
           "migrationMode": "100644",
-          "migrationBlob": "91265c957135626ce86ba81ee782fd21902b2ec7"
+          "migrationBlob": "91265c957135626ce86ba81ee782fd21902b2ec7",
+          "currentPath": "deploy/studio-server/deploy.mjs",
+          "currentReason": "Deploy Studio Server exercises the actual predecessor upgrade and published fixture in disposable staging."
         }
       ]
     },
@@ -1154,7 +1168,9 @@
         {
           "path": "deploy/studio-server/scripts/kubernetes-managed-release-gate.mjs",
           "migrationMode": "100644",
-          "migrationBlob": "c303fcf779dbbbc9fcc6ac63f7bbe06691fb92fe"
+          "migrationBlob": "c303fcf779dbbbc9fcc6ac63f7bbe06691fb92fe",
+          "currentPath": "deploy/studio-server/deploy.mjs",
+          "currentReason": "Deploy Studio Server exercises the actual predecessor upgrade and published fixture in disposable staging."
         }
       ]
     },
@@ -1246,7 +1262,9 @@
         {
           "path": "deploy/studio-server/scripts/lib/kubernetes-managed-provider-gate-config.d.mts",
           "migrationMode": "100644",
-          "migrationBlob": "acc44049ee37906c9942257a40b2c32d25663fef"
+          "migrationBlob": "acc44049ee37906c9942257a40b2c32d25663fef",
+          "currentPath": "deploy/studio-server/deploy.mjs",
+          "currentReason": "Deploy Studio Server exercises the actual predecessor upgrade and published fixture in disposable staging."
         }
       ]
     },
@@ -1259,7 +1277,9 @@
         {
           "path": "deploy/studio-server/scripts/lib/kubernetes-managed-provider-gate-config.mjs",
           "migrationMode": "100644",
-          "migrationBlob": "43e71bedefe2f67f609b9f61612b74dfebe0ab21"
+          "migrationBlob": "43e71bedefe2f67f609b9f61612b74dfebe0ab21",
+          "currentPath": "deploy/studio-server/deploy.mjs",
+          "currentReason": "Deploy Studio Server exercises the actual predecessor upgrade and published fixture in disposable staging."
         }
       ]
     },
@@ -1273,7 +1293,9 @@
         {
           "path": "deploy/studio-server/scripts/lib/kubernetes-managed-release-gate-config.d.mts",
           "migrationMode": "100644",
-          "migrationBlob": "faf62d7fc6fe517d2107b32f4a91bd2e037648c5"
+          "migrationBlob": "faf62d7fc6fe517d2107b32f4a91bd2e037648c5",
+          "currentPath": "deploy/studio-server/deploy.mjs",
+          "currentReason": "Deploy Studio Server exercises the actual predecessor upgrade and published fixture in disposable staging."
         }
       ]
     },
@@ -1287,7 +1309,9 @@
         {
           "path": "deploy/studio-server/scripts/lib/kubernetes-managed-release-gate-config.mjs",
           "migrationMode": "100644",
-          "migrationBlob": "415e02104ebb5b9f06d791f1fd9674dbd10d7b67"
+          "migrationBlob": "415e02104ebb5b9f06d791f1fd9674dbd10d7b67",
+          "currentPath": "deploy/studio-server/deploy.mjs",
+          "currentReason": "Deploy Studio Server exercises the actual predecessor upgrade and published fixture in disposable staging."
         }
       ]
     },
@@ -2592,7 +2616,9 @@
         {
           "path": "packages/studio-server-api/src/routes/workflows/web-app-publication.ts",
           "migrationMode": "100644",
-          "migrationBlob": "d4bad7335e5d271e73dccc0cf973e2d3d8440a50"
+          "migrationBlob": "d4bad7335e5d271e73dccc0cf973e2d3d8440a50",
+          "currentPath": "packages/studio-server-api/src/routes/workflows/managed/publication.ts",
+          "currentReason": "SQLite and file serving were retired; PostgreSQL and object storage now own this runtime responsibility or its behavior checks."
         }
       ]
     },
@@ -2620,7 +2646,9 @@
         {
           "path": "packages/studio-server-api/src/routes/workflows/workflow-mutations.ts",
           "migrationMode": "100644",
-          "migrationBlob": "dd1503195f82b994b74072e5f59452e55aa1ca62"
+          "migrationBlob": "dd1503195f82b994b74072e5f59452e55aa1ca62",
+          "currentPath": "packages/studio-server-api/src/routes/workflows/managed/project-creation.ts",
+          "currentReason": "SQLite and file serving were retired; PostgreSQL and object storage now own this runtime responsibility or its behavior checks."
         }
       ]
     },
@@ -3508,7 +3536,9 @@
         {
           "path": "packages/studio-server-api/src/tests/kubernetes-managed-release-gate.test.ts",
           "migrationMode": "100644",
-          "migrationBlob": "1853275860ae359bbbc95e8ec18604e347589806"
+          "migrationBlob": "1853275860ae359bbbc95e8ec18604e347589806",
+          "currentPath": "deploy/studio-server/deploy.test.mjs",
+          "currentReason": "Deployment sequencing and failure paths now belong to the native Helm deploy script."
         }
       ]
     },

@@ -17,7 +17,12 @@ const context = () =>
     executor: 'nodejs',
     signal: new AbortController().signal,
     settings: {
-      classifierProviders: { jev: { apiKey: 'test' }, liquid: { apiKey: 'test' }, openai: { apiKey: 'test' } },
+      classifierProviders: {
+        jev: { apiKey: 'test' },
+        liquid: { apiKey: 'test' },
+        openai: { apiKey: 'test' },
+        subq: { apiKey: 'test' },
+      },
     },
   }) as InternalProcessContext;
 const reply = (id: string) => ({
@@ -32,7 +37,7 @@ test('Graph preparation validates/copies structured evidence once and builds dia
   const stringify = JSON.stringify;
   const fetch = globalThis.fetch;
   try {
-    for (const id of ['jev', 'liquid', 'openai']) {
+    for (const id of ['jev', 'liquid', 'openai', 'subq']) {
       for (const size of [64, 512 * 1024]) {
         for (const diagnostics of [false, true]) {
           const state = { auditMarker: 'x'.repeat(size), nested: [false, 1, null] };
@@ -56,11 +61,9 @@ test('Graph preparation validates/copies structured evidence once and builds dia
             return stringify(...args);
           }) as typeof JSON.stringify;
           let wire = '';
+          const dispatches: unknown[] = [];
           globalThis.fetch = async (_url, options) => {
-            assert.equal(rawReads, 1, 'Untrusted structured State is walked once');
-            assert.equal(allReads, id === 'openai' ? 1 : 2, 'Only the transformed wire receives a second measurement');
-            assert.equal(parses, 0, 'No JSON round-trip or diagnostic reconstruction before HTTP');
-            assert.equal(serializations, id === 'openai' ? 2 : 1);
+            dispatches.push({ rawReads, allReads, parses, serializations });
             wire = options!.body as string;
             // Simulate another graph branch mutating shared input after the snapshot.
             state.auditMarker = 'changed';
@@ -74,6 +77,9 @@ test('Graph preparation validates/copies structured evidence once and builds dia
             { state: { type: 'object', value: state }, question1: { type: 'object', value: question } },
             context(),
           );
+          assert.deepEqual(dispatches, [
+            { rawReads: 1, allReads: id === 'openai' ? 1 : 2, parses: 0, serializations: id === 'openai' ? 2 : 1 },
+          ]);
           assert.equal(parses, diagnostics ? 2 : 1, 'One response parse plus the opt-in request diagnostic');
           if (diagnostics) assert.deepEqual(outputs.requestBody!.value, parse(wire));
           else assert.equal(outputs.requestBody, undefined);
@@ -117,37 +123,41 @@ test('Direct-provider request diagnostics retain the exact wire body and stable 
   }
 });
 
-test('Opt-in request diagnostics no longer honor removed run-node timeout values', async () => {
-  const parse = JSON.parse;
-  const now = Date.now;
-  const fetch = globalThis.fetch;
-  let clock = now();
-  try {
-    Date.now = () => clock;
-    JSON.parse = (text, reviver) => {
-      const value = parse(text, reviver);
-      if (value.state === 'diagnostic-clock') clock += 1000;
-      return value;
-    };
-    globalThis.fetch = async () => Response.json(reply('jev'));
-    for (const diagnostics of [false, true]) {
-      const node = ClassifierEvaluateNodeImpl.create();
-      const run = new ClassifierEvaluateNodeImpl({
-        ...node,
-        data: { ...node.data, timeoutMs: 1000, outputRequestBody: diagnostics },
-      }).process(
-        { state: { type: 'string', value: 'diagnostic-clock' }, question1: { type: 'object', value: question } },
-        context(),
-      );
-      const result = await run;
-      assert.equal(result.answers?.type, 'object');
-      assert.equal(result.requestBody?.type, diagnostics ? 'object' : undefined);
-    }
-  } finally {
-    JSON.parse = parse;
-    Date.now = now;
-    globalThis.fetch = fetch;
-  }
+void test('Inclusive provider byte limits admit the UTF-8 boundary while strict caps and larger bodies fail before HTTP', async () => {
+  const model = 'fixture';
+  const state = 'Evidence: é😀';
+  const wire = { model, state, questions: { q: { type: 'noul', instructions: question.instructions } } };
+  const maxRequestBytes = Buffer.byteLength(JSON.stringify(wire));
+  const config = {
+    id: 'byte-boundary',
+    label: 'Byte boundary',
+    defaultModel: model,
+    credentialNames: { programmaticName: 'fixtureKey', environmentVariableName: 'FIXTURE_KEY' },
+    endpoint: 'https://example.invalid/decisions',
+    maxRequestBytes,
+  };
+  const provider = createApiCompatibleClassifierProvider({ ...config, maxRequestBytesInclusive: true });
+  let calls = 0;
+  const input = {
+    apiKey: 'fixture',
+    model,
+    state,
+    questions: [question],
+    signal: new AbortController().signal,
+    fetchImplementation: async (_url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      calls++;
+      assert.equal(Buffer.byteLength(String(init?.body)), maxRequestBytes);
+      return Response.json({
+        model,
+        answers: { q: { type: 'noul', noul: 0.8 } },
+        usage: { input_tokens: 1, output_tokens: 0 },
+      });
+    },
+  };
+  await provider.evaluate(input);
+  await assert.rejects(provider.evaluate({ ...input, state: `${state}x` }), /request must/);
+  await assert.rejects(createApiCompatibleClassifierProvider(config).evaluate(input), /must be smaller than/);
+  assert.equal(calls, 1);
 });
 
 test('Direct provider deadlines reject timer overflow but permit an earlier bounded deadline', async () => {
@@ -400,6 +410,18 @@ test('Legacy custom descriptors still receive normalized graph evidence', async 
       /too many expanded values/,
     );
     assert.equal(received, undefined, 'State and all Question ports share the legacy resource budget');
+    const omitted = Object.fromEntries(entries.map((_, index) => [`missing${index}`, undefined]));
+    await assert.rejects(
+      implementation.process(
+        {
+          state: { type: 'object', value: omitted },
+          question1: { type: 'object', value: { ...question, instructions: entries } },
+        },
+        customContext,
+      ),
+      /too many expanded values/,
+    );
+    assert.equal(received, undefined, 'Omitted State fields must still count toward the shared legacy budget');
     provider.maxRequestBytes = 128;
     try {
       await assert.rejects(

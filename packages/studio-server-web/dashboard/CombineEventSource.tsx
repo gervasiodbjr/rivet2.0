@@ -3,8 +3,9 @@ import Button from '@atlaskit/button';
 import type { WorkflowEventRow } from '../../studio-server-shared/workflow-events-types';
 import type { CombineSelector } from '../../studio-server-shared/workflow-events-combine';
 import { WorkflowEventSelect } from './WorkflowEventSelect';
+import { WorkflowEventsSection } from './WorkflowEventsSection';
 import { EventConditions } from './EventConditions';
-import { parseEventDataPath } from './workflowEventsQuery';
+import { eventPathLabel, parseEventDataPath } from './workflowEventsQuery';
 import { sourceFields, type CombineDraft } from './workflowEventsCombineDraft';
 type Source = CombineDraft['sources'][number];
 const options = (values: string[]) => values.map((value) => ({ value, label: value }));
@@ -64,8 +65,11 @@ export function CombineEventSource({
   const fields = sourceFields(s),
     opts = fields.map((f) => ({ value: f.name, label: f.label }));
   return (
-    <section className="workflow-events-panel workflow-events-conditions" aria-label={'Source ' + (index + 1)}>
-      <h3>{index ? 'Additional source' : 'Base source'}</h3>
+    <WorkflowEventsSection
+      title={`${index ? 'Additional source' : 'Base source'}: ${s.label.trim() || `Source ${index + 1}`}`}
+      label={'Source ' + (index + 1)}
+      className="workflow-events-conditions"
+    >
       <div className="workflow-events-controls">
         <label>
           Source name
@@ -200,10 +204,10 @@ export function CombineEventSource({
         <ul className="workflow-events-custom-fields">
           {s.fields.map((f) => (
             <li key={JSON.stringify(f.field)}>
-              <code>{f.field.kind === 'data' ? f.field.path.join(' › ') : f.field.name}</code> {f.type}
+              <code>{f.field.kind === 'data' ? eventPathLabel(f.field.path) : f.field.name}</code> {f.type}
               <button
                 type="button"
-                aria-label={'Remove ' + (f.field.kind === 'data' ? f.field.path.join('.') : f.field.name)}
+                aria-label={'Remove ' + (f.field.kind === 'data' ? eventPathLabel(f.field.path) : f.field.name)}
                 onClick={() => set({ fields: s.fields.filter((x) => x !== f) })}
               >
                 ×
@@ -229,12 +233,7 @@ export function CombineEventSource({
         </div>
       )}
       <h4>Source conditions</h4>
-      <EventConditions
-        typedOperators
-        fields={fields}
-        query={s.conditions}
-        onChange={(conditions) => set({ conditions })}
-      />
-    </section>
+      <EventConditions fields={fields} query={s.conditions} onChange={(conditions) => set({ conditions })} />
+    </WorkflowEventsSection>
   );
 }

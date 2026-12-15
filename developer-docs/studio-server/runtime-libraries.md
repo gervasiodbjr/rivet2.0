@@ -4,16 +4,22 @@ Managed runtime libraries let hosted Rivet `Code` nodes `require()` packages tha
 
 The dashboard exposes this through `Settings` -> `Runtime libraries`.
 
-## Ownership and job observation
+## Managed Code node execution
 
-Legacy-backup restore reuses the managed npm installer in a private preparation
-tree before destructive confirmation. Native releases use the archived npm lock
-to reinstall target-platform optional binaries without running archive/dependency
-scripts or exposing server secrets; portable releases remain byte-preserving.
-The prepared tree is fingerprinted, retained for retries and bound to OS/CPU,
-Node ABI/version and libc identity. See
-[restore preparation](./vm-to-managed-migration.md#target-platform-runtime-preparation)
-for supported lock sources, memory/disk limits and recovery behavior.
+The API's `runtime-libraries/managed-code-runner.ts` resolves dependencies
+from the execution's immutable runtime snapshot. An activation changes the
+release available to new runs. Live runs keep their physical release and
+module instances. Clearing their CommonJS cache on activation would violate
+that guarantee. Keep resolution and bootstrap costs separate from the time
+spent evaluating user code.
+
+Run the focused regression suite after changing these boundaries.
+
+```sh
+yarn workspace @valerypopoff/rivet-studio-server-api run test:files src/tests/managed-code-runner.test.ts
+```
+
+## Ownership and job observation
 
 `RuntimeLibraryServices` owns one lazily constructed backend. Drain rejects new
 construction but retains an existing backend for accepted work; failed disposal
@@ -51,8 +57,7 @@ the installer or closing its store. Read/observation paths and accepted executio
 preparation retain the existing managed owner. The API shutdown path now includes
 this drain in its existing grace period before disposal; an ordinary SIGTERM still
 has a finite deadline and is **not** a no-loss rolling-upgrade guarantee. A planned
-retirement must await the acknowledgement before terminating the pod. See the
-[HA implementation status](./ha-rolling-upgrades.md).
+retirement must await the acknowledgement before terminating the pod.
 
 Planned worker retirement also rejects unresolved claim, activation or failure-
 handling evidence after its process promise settles. An empty active-work count
@@ -70,8 +75,7 @@ installation logs turn observation into quadratic work.
 ## Backend modes
 
 Every supported installation uses the managed backend, including local
-PostgreSQL/MinIO development. SQLite and filesystem serving were retired on
-2026-11-29; see [the retirement record](local-storage-retirement.md). APIs start
+PostgreSQL/MinIO development. APIs start
 synchronization from the authoritative PostgreSQL settings row. The editor
 executor receives its configuration over authenticated loopback.
 
@@ -262,12 +266,11 @@ queued while its predecessor settles, before closing clients. Concurrent disposa
 callers share that wait; restarting synchronization waits for disposal to finish. No npm
 install or workflow execution is automatically replayed.
 
-Migration, restore, candidate staging and recovery read one validated
+Migration, candidate staging and recovery read one validated
 manifest/directory pair. Selected-runtime exports archive only that directory.
 Full browser backups still contain retained source/history bytes and include them
-in fingerprints and space estimates. Restore only normalizes its private
-extraction; it does not rewrite a live source. See the
-[implementation and validation plan](./runtime-library-snapshot-plan.md).
+in fingerprints and space estimates.
+
 Operational flags:
 
 - `RIVET_CODE_RUNNER_TELEMETRY=true` enables ManagedCodeRunner aggregate timing
